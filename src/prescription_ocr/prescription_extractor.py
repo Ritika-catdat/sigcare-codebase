@@ -27,7 +27,9 @@ def extract(response, source, cfg=None, templates=None):
     """
     cfg = cfg or Config()
     doc = Document(response)
-    match = templates.resolve(doc, source.get('prescription_id', '')) if templates else None
+    # Templates are per form layout per site: the site is read first, without template labels.
+    site = extract_provider(doc)['name']['value'] if templates else None
+    match = templates.resolve(doc, source.get('prescription_id', ''), site=site) if templates else None
     overlay = templates.overlay(match) if templates else None
     with label_overlay(*overlay) if overlay else nullcontext():
         provider = extract_provider(doc)

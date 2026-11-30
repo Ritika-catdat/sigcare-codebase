@@ -28,7 +28,7 @@ from typing import Any
 
 from ..schemas import BASE_PATIENT, BASE_TABLES, map_headers, match_score, norm
 from . import lifecycle as lc
-from .fingerprint import compact, label_inventory, layout_hash, similarity
+from .fingerprint import compact, label_inventory, layout_hash, same_site, similarity, site_key, site_name
 from .nova import NovaError, NovaLite
 from .store import ConditionFailed, Put, Store, Update, make_store
 
@@ -138,19 +138,27 @@ class TemplateEngine:
         return max(versions, key=lambda t: int(t['version'])) if versions else None
 
     # ------------------------------------------------------------------ matching
-    def resolve(self, doc, extraction_id: str) -> TemplateMatch:
-        """Find or create the template for this page. Never raises."""
+    def resolve(self, doc, extraction_id: str, site: str | None = None) -> TemplateMatch:
+        """Find or create the template for this page. Never raises.
+
+        site: the establishment read from the page header. Templates are kept per form
+        layout per site, so a page is only matched against templates of the same site."""
         try:
-            return self._resolve(doc, extraction_id)
+            return self._resolve(doc, extraction_id, site)
         except Exception as exc:
             LOG.exception('Template check failed for %s', extraction_id)
             return TemplateMatch(None, 'error', notes=[f'Template check could not run: {type(exc).__name__}'])
 
-    def _resolve(self, doc, extraction_id) -> TemplateMatch:
+    def site_templates(self, skey: str) -> list[dict]:
+        """Usable templates of one site ("" = pages whose site could not be read)."""
+        return [t for t in self.usable_templates() if same_site(t.get('site_key') or '', skey)]
+
+    def _resolve(self, doc, extraction_id, site=None) -> TemplateMatch:
         inventory = label_inventory(doc)
         if len(inventory) < MIN_LABELS:
             return TemplateMatch(None, 'skipped', notes=['Too few printed labels to identify the form template'])
-        lhash = layout_hash(inventory)
+        skey = site_key(site)
+        lhash = layout_hash(inventory, skey)
 
         lock = self.store.get(f'LAYOUT#{lhash}', 'LOCK')
         if lock:
@@ -158,7 +166,7 @@ class TemplateEngine:
             if template and template['status'] in lc.USABLE_STATUSES:
                 return TemplateMatch(self._maybe_promote(template), 'exact', 1.0)
 
-        scored = sorted(((similarity(inventory, t.get('inventory') or []), t) for t in self.usable_templates()),
+        scored = sorted(((similarity(inventory, t.get('inventory') or []), t) for t in self.site_templates(skey)),
                         key=lambda x: x[0], reverse=True)
         if scored and scored[0][0] >= self.cfg.match_strong:
             return TemplateMatch(self._maybe_promote(scored[0][1]), 'strong', scored[0][0])
@@ -185,7 +193,7 @@ class TemplateEngine:
                                      notes=[f'Template match {best["template_id"]} not confirmed '
                                             f'(similarity {best_score:.2f})'])
 
-        return self._create(doc, inventory, lhash, extraction_id)
+        return self._create(doc, inventory, lhash, extraction_id, site, skey)
 
     # ------------------------------------------------------------------ creation
     @staticmethod
@@ -256,7 +264,7 @@ class TemplateEngine:
         return {'patient_aliases': patient_aliases, 'table_aliases': table_aliases, 'anchors': anchors,
                 'mapping': mapping}
 
-    def _create(self, doc, inventory, lhash, extraction_id) -> TemplateMatch:
+    def _create(self, doc, inventory, lhash, extraction_id, site=None, skey='') -> TemplateMatch:
         with self._create_lock:
             # Another thread may have created a matching template while this one waited.
             self.invalidate()
@@ -265,7 +273,7 @@ class TemplateEngine:
                 template = self.latest_version(lock['template_id'])
                 if template and template['status'] in lc.USABLE_STATUSES:
                     return TemplateMatch(template, 'exact', 1.0)
-            scored = sorted(((similarity(inventory, t.get('inventory') or []), t) for t in self.usable_templates()),
+            scored = sorted(((similarity(inventory, t.get('inventory') or []), t) for t in self.site_templates(skey)),
                             key=lambda x: x[0], reverse=True)
             if scored and scored[0][0] >= self.cfg.match_strong:
                 return TemplateMatch(scored[0][1], 'strong', scored[0][0])
@@ -289,6 +297,8 @@ class TemplateEngine:
                 'pk': template_pk(template_id), 'sk': version_sk(1),
                 **status_fields(lc.PROVISIONAL, template_id, 1, when),
                 'template_id': template_id, 'version': 1, 'identified_at': when,
+                # The establishment (not personal data): templates are per layout per site.
+                'site': site_name(site), 'site_key': skey,
                 'reviewed_docs': 0, 'change_requests': 0,
                 'layout_hash': lhash, 'inventory': compact(inventory),
                 **self.build_template_body(inventory, mapping),
@@ -422,7 +432,7 @@ class TemplateEngine:
             return None
         t = match.template or {}
         return {'template_id': t.get('template_id'), 'template_version': t.get('version'),
-                'template_status': t.get('status'), 'match_route': match.route,
+                'template_status': t.get('status'), 'template_site': t.get('site'), 'match_route': match.route,
                 'match_score': match.score, 'new_template': match.is_new,
                 'filled_from_template': match.filled_fields}
 

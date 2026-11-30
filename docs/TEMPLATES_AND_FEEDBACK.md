@@ -34,6 +34,17 @@ extraction rules + template's learned labels ─► empty patient fields read at
 * **Label inventory** — printed labels only (form keys, table column headers, section
   titles, text before a colon) with their positions. See section 7 for how personal
   data is kept out.
+* **One template per form layout per site** — the site (establishment) is read from the
+  page header first, and a page is matched only against templates of the same site
+  (a misread letter in the site line is tolerated; an unreadable site matches only
+  templates with no site). The same printed form used by two prisons is two templates.
+  The site name is stored with the template (`site`); a site line that could name a
+  person is kept only as a hash.
+* **Similarity** — the form's own labels (55%), the column headings of the tables
+  both pages have, compared table by table (30%), and how close the shared form labels
+  sit (15%). A table only one page carries (in possession, not in possession,
+  allergies) does not count against the match, and labels compare without spaces
+  (OCR's "Startdate" is "Start date").
 * **Using a template** — its labels are *added* to the aliases in `schemas.py` for that
   extraction only (context-local, safe with parallel Textract threads), e.g. the form's
   "Inmate Ref" becomes an alias of `prisoner_number`. Patient fields still empty

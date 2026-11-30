@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+from difflib import SequenceMatcher
 
 from ..schemas import PATIENT, TABLES, match_score, norm
 
@@ -173,35 +174,104 @@ def label_inventory(doc) -> list[dict]:
     return out
 
 
-def layout_hash(inventory: list[dict]) -> str:
-    """Stable hash of the set of label texts; identical forms share it."""
-    texts = sorted({i['norm'] for i in inventory})
-    return hashlib.sha256('\n'.join(texts).encode()).hexdigest()[:32]
+def label_key(text: str) -> str:
+    """A label's text for comparison: OCR often drops or adds spaces ("Startdate",
+    "Prescriber name"), so letters and digits only."""
+    return norm(text).replace(' ', '')
+
+
+def site_key(name: str | None) -> str:
+    """The establishment a form comes from, for keeping templates per site ("" = unknown).
+    Templates are per layout AND per site: the same printed form used by two prisons is
+    two templates. A misread site of a few characters ("&D") counts as unknown.
+
+    A site line that could identify a person (a title, digits, "@") is kept only as a
+    one-way hash ("sha:..."), so templates never hold personal data."""
+    key = label_key(name or '')
+    if sum(ch.isalpha() for ch in key) < 4:
+        return ''
+    if is_personal(name):
+        return 'sha:' + hashlib.sha256(key.encode()).hexdigest()[:24]
+    return key
+
+
+def site_name(name: str | None) -> str | None:
+    """The site as stored in a template for people to read, or None (unknown or personal)."""
+    key = site_key(name)
+    return _clean(name) if key and not key.startswith('sha:') else None
+
+
+def same_site(a: str, b: str) -> bool:
+    """Same establishment, tolerating a misread character or two in the site line."""
+    if not a or not b or a.startswith('sha:') or b.startswith('sha:'):
+        return a == b
+    return a == b or SequenceMatcher(None, a, b).ratio() >= .9
+
+
+def layout_hash(inventory: list[dict], site: str = '') -> str:
+    """Stable hash of the site and the set of label texts; identical forms of one site share it."""
+    texts = sorted({label_key(i['norm']) for i in inventory})
+    return hashlib.sha256('\n'.join([f'site={site}', *texts]).encode()).hexdigest()[:32]
 
 
 def _centre(box):
     return box[0] + box[2] / 2, box[1] + box[3] / 2
 
 
+# Weights of the three parts of the similarity score.
+FORM_WEIGHT, TABLE_WEIGHT, POSITION_WEIGHT = .55, .30, .15
+
+
+def _parts(inventory: list[dict]) -> tuple[dict[str, dict], dict[str, set[str]]]:
+    """Form labels (key -> first item) and column headings per table kind."""
+    form: dict[str, dict] = {}
+    tables: dict[str, set[str]] = {}
+    for item in inventory:
+        key = label_key(item.get('norm') or item.get('text') or '')
+        if not key:
+            continue
+        if item.get('kind') == 'column_header':
+            tables.setdefault(item.get('table_kind') or 'other', set()).add(key)
+        else:
+            form.setdefault(key, item)
+    return form, tables
+
+
+def _jaccard(x: set, y: set) -> float | None:
+    return len(x & y) / len(x | y) if x | y else None
+
+
 def similarity(a: list[dict], b: list[dict]) -> float:
-    """0..1: shared label texts (70%) and how close the shared labels sit (30%)."""
+    """0..1: how alike two pages' printed forms are.
+
+    The same form carries different tables from one prescription to the next (in
+    possession, not in possession, allergies), so the page is compared in parts:
+      * form labels: the patient block, signatures, boxes (55%);
+      * column headings, table by table, for the tables both pages have (30%);
+      * how close the shared form labels sit (15%).
+    A table only one page has does not count against the match. Labels compare without
+    spaces, so OCR's "Startdate" is "Start date". A part neither page has is left out.
+    """
     if not a or not b:
         return 0.0
-    first_a, first_b = {}, {}
-    for item in a:
-        first_a.setdefault(item['norm'], item)
-    for item in b:
-        first_b.setdefault(item['norm'], item)
-    common = set(first_a) & set(first_b)
-    if not common:
+    form_a, tables_a = _parts(a)
+    form_b, tables_b = _parts(b)
+    form = _jaccard(set(form_a), set(form_b))
+    shared = sorted(set(tables_a) & set(tables_b))
+    table = sum(_jaccard(tables_a[k], tables_b[k]) for k in shared) / len(shared) if shared else None
+    if not form and not table:
         return 0.0
-    jaccard = len(common) / len(set(first_a) | set(first_b))
-    position = 0.0
-    for text in common:
-        (ax, ay), (bx, by) = _centre(first_a[text]['box']), _centre(first_b[text]['box'])
-        position += max(0.0, 1 - math.hypot(ax - bx, ay - by) / .15)
-    position /= len(common)
-    return round(.7 * jaccard + .3 * position, 4)
+    common = set(form_a) & set(form_b)
+    position = None
+    if common:
+        position = 0.0
+        for key in common:
+            (ax, ay), (bx, by) = _centre(form_a[key]['box']), _centre(form_b[key]['box'])
+            position += max(0.0, 1 - math.hypot(ax - bx, ay - by) / .15)
+        position /= len(common)
+    parts = [(w, v) for w, v in ((FORM_WEIGHT, form), (TABLE_WEIGHT, table), (POSITION_WEIGHT, position))
+             if v is not None]
+    return round(sum(w * v for w, v in parts) / sum(w for w, _ in parts), 4)
 
 
 def compact(inventory: list[dict]) -> list[dict]:

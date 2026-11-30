@@ -66,7 +66,7 @@ def _post(url: str, body: dict) -> tuple[int, dict]:
 def _summary(t: dict) -> str:
     return (f"{t['template_id']} v{t['version']:<3} {t['status']:<12} approvals={t.get('reviewed_docs', 0):<3} "
             f"changes={t.get('change_requests', 0)} identified={t.get('identified_at')} "
-            f"source={t.get('mapping_source')}")
+            f"source={t.get('mapping_source')} site={t.get('site') or '-'}")
 
 
 def main(argv=None) -> int:
