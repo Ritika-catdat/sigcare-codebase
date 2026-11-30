@@ -180,6 +180,8 @@ The container uses the EC2 **instance IAM role**. It needs, for the staging
 bucket in `SIGCARE_TEXTRACT_STAGING_BUCKET` (same region as `AWS_REGION`):
 
 - `textract:StartDocumentAnalysis`, `textract:GetDocumentAnalysis`
+- `textract:DetectDocumentText`: front-sheet check fallback for cover pages Tesseract
+  cannot read (`SIGCARE_FRONTSHEET_TEXTRACT_FALLBACK`); without it they are kept
 - `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` on `arn:aws:s3:::<bucket>/sigcare-temporary/*`
 - `s3:ListBucket` on `arn:aws:s3:::<bucket>` (used by the `/ready` check)
 

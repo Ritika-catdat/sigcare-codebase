@@ -1,7 +1,10 @@
 
+import io
 import json
+import logging
 import os
 import re
+import threading
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -12,6 +15,8 @@ import pytesseract
 from PIL import Image
 
 from .integrity import page_image
+
+LOG = logging.getLogger(__name__)
 
 
 # These are initial indicators, not definitive proof of a front sheet.
@@ -157,6 +162,70 @@ def ocr_any_orientation(image, ink=None):
     return best[1]
 
 
+# Some scanned cover pages (an "HMP CHARGING SHEET: URGENTS" filled in by hand) come
+# back from Tesseract as junk in every orientation, so no cover-page rule can match and
+# the page went on to extraction as a prescription. Such a page, unreadable to
+# Tesseract but not blank, is read once more by Textract (DetectDocumentText on the
+# rendered page: synchronous, nothing staged in S3) and classified on that text.
+# Needs textract:DetectDocumentText on the instance role; without it the page is kept,
+# as before, and an error is logged once.
+TEXTRACT_MAX_EDGE = 4000          # px; well inside Textract's 10,000 px / 10 MB limits
+_textract_lock = threading.Lock()
+_textract_client = None
+_textract_denied = False
+
+
+def textract_fallback_enabled():
+    return os.getenv("SIGCARE_FRONTSHEET_TEXTRACT_FALLBACK", "true").strip().lower() == "true"
+
+
+def textract_page_text(image):
+    """Text lines Textract reads on one rendered page image."""
+    global _textract_client
+    with _textract_lock:
+        if _textract_client is None:
+            import boto3
+            from botocore.config import Config as BotoConfig
+            _textract_client = boto3.client(
+                "textract", region_name=os.getenv("AWS_REGION") or None,
+                config=BotoConfig(retries={"mode": "adaptive", "max_attempts": 5},
+                                  connect_timeout=5, read_timeout=60))
+        client = _textract_client
+    gray = image.convert("L")
+    if max(gray.size) > TEXTRACT_MAX_EDGE:
+        gray.thumbnail((TEXTRACT_MAX_EDGE, TEXTRACT_MAX_EDGE))
+    buffer = io.BytesIO()
+    gray.save(buffer, format="JPEG", quality=85)
+    response = client.detect_document_text(Document={"Bytes": buffer.getvalue()})
+    return "\n".join(b.get("Text", "") for b in response.get("Blocks", []) if b.get("BlockType") == "LINE")
+
+
+def read_page(image, ink=None):
+    """(text, engine) for one page: Tesseract, or Textract when Tesseract read nothing usable."""
+    global _textract_denied
+    text = ocr_any_orientation(image, ink)
+    if (not textract_fallback_enabled() or _textract_denied
+            or readable_score(text) >= READABLE_MIN
+            or ink is None or is_blank(text, ink)
+            or classify_frontsheet(text)["likely_frontsheet"]):
+        return text, "Tesseract"
+    try:
+        fallback = textract_page_text(image)
+    except Exception as exc:
+        code = (getattr(exc, "response", None) or {}).get("Error", {}).get("Code", "")
+        if code == "AccessDeniedException":
+            _textract_denied = True
+            LOG.error("Front-sheet check: Textract fallback disabled, the role lacks "
+                      "textract:DetectDocumentText. Unreadable cover pages are kept.")
+        else:
+            LOG.warning("Front-sheet check: Textract fallback failed (%s: %s); keeping the Tesseract read",
+                        type(exc).__name__, exc)
+        return text, "Tesseract"
+    if classify_frontsheet(fallback)["likely_frontsheet"] or readable_score(fallback) > readable_score(text):
+        return fallback, "Textract"
+    return text, "Tesseract"
+
+
 def extract_page_text(page, dpi=250):
     """Run local Tesseract OCR on a rendered PDF page."""
     return ocr_image(page_image(page, dpi))
@@ -243,11 +312,11 @@ def detect_frontsheets(input_pdf, output_json, dpi=250):
 
     def collect(index, future, ink):
         try:
-            text = future.result()
+            text, engine = future.result()
             results.append({
                 "source_page": index + 1,
                 "ocr_text": text,
-                "ocr_engine": "Tesseract",
+                "ocr_engine": engine,
                 **classify_frontsheet(text),
                 "ink_ratio": None if ink is None else round(ink, 5),
                 "likely_blank": ink is not None and is_blank(text, ink),
@@ -278,7 +347,7 @@ def detect_frontsheets(input_pdf, output_json, dpi=250):
             try:
                 image = page_image(page, dpi)
                 ink = ink_ratio(image)
-                future = pool.submit(ocr_any_orientation, image, ink)
+                future = pool.submit(read_page, image, ink)
             except Exception as exc:
                 future = Future()
                 future.set_exception(exc)
