@@ -11,7 +11,7 @@ Description: >-
 #     --stack-name sigcare-staging-template-permissions \
 #     --template-file deploy/templates/instance-permissions.yaml \
 #     --capabilities CAPABILITY_NAMED_IAM \
-#     --parameter-overrides InstanceRoleName=<role> TemplateBucketName=<bucket> TemplatePrefix=templates/
+#     --parameter-overrides InstanceRoleName=<role> TemplateBucketName=<bucket> TemplatePrefix=templates/ FeedbackPrefix=feedback/
 
 Parameters:
   InstanceRoleName:
@@ -25,6 +25,13 @@ Parameters:
     Default: templates/
     AllowedPattern: "^[A-Za-z0-9!_.*'()/-]*/$"
     Description: Prefix of SIGCARE_TEMPLATE_S3_URI, ending with "/".
+  FeedbackPrefix:
+    Type: String
+    Default: feedback/
+    AllowedPattern: "^[A-Za-z0-9!_.*'()/-]+/$"
+    Description: >-
+      Prefix of SIGCARE_FEEDBACK_S3_URI (same bucket), ending with "/": the dated feedback
+      files when they are kept in their own top-level folder. Unused otherwise.
   AlertTopicArn:
     Type: String
     Default: arn:aws:sns:eu-west-2:329286678954:sigcare-staging-alerts
@@ -52,14 +59,18 @@ Resources:
           - Sid: TemplateObjects
             Effect: Allow
             Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
-            Resource: !Sub "arn:${AWS::Partition}:s3:::${TemplateBucketName}/${TemplatePrefix}*"
+            Resource:
+              - !Sub "arn:${AWS::Partition}:s3:::${TemplateBucketName}/${TemplatePrefix}*"
+              - !Sub "arn:${AWS::Partition}:s3:::${TemplateBucketName}/${FeedbackPrefix}*"
           - Sid: TemplateListing
             Effect: Allow
             Action: s3:ListBucket
             Resource: !Sub "arn:${AWS::Partition}:s3:::${TemplateBucketName}"
             Condition:
               StringLike:
-                s3:prefix: !Sub "${TemplatePrefix}*"
+                s3:prefix:
+                  - !Sub "${TemplatePrefix}*"
+                  - !Sub "${FeedbackPrefix}*"
           - Sid: Nova
             Effect: Allow
             Action: bedrock:InvokeModel

@@ -40,6 +40,7 @@ class TemplateConfig:
     # Where templates, the ledger, feedback and learned rules are kept. Always encrypted.
     store: str = 's3'                            # s3 | local
     s3_uri: str = ''                             # s3://<bucket>/<prefix>/  (store=s3)
+    feedback_s3_uri: str = ''                    # optional: dated feedback files here instead of <s3_uri>/feedback/
     s3_kms_key_id: str = ''                      # optional KMS key for SSE-KMS; default aws/s3 key
     store_dir: str = 'api_outputs/template_store'   # store=local (development, single host)
     region: str = 'eu-west-2'
@@ -95,6 +96,7 @@ class TemplateConfig:
             enabled=_bool('SIGCARE_TEMPLATES_ENABLED'),
             store=os.getenv('SIGCARE_TEMPLATE_STORE', 's3').strip().lower(),
             s3_uri=os.getenv('SIGCARE_TEMPLATE_S3_URI', '').strip(),
+            feedback_s3_uri=os.getenv('SIGCARE_FEEDBACK_S3_URI', '').strip(),
             s3_kms_key_id=os.getenv('SIGCARE_TEMPLATE_S3_KMS_KEY_ID', '').strip(),
             store_dir=os.getenv('SIGCARE_TEMPLATE_DIR',
                                 os.path.join(os.getenv('SIGCARE_API_OUTPUT_DIR', 'api_outputs'), 'template_store')),

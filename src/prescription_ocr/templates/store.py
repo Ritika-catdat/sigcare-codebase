@@ -15,6 +15,9 @@ between them:
     learning/<hash>.enc       learned rules (current + monthly history) and monthly reports
     datakey.kms               only with KMS: the data key, wrapped by KMS
 
+With SIGCARE_FEEDBACK_S3_URI set (S3 only), the dated feedback files live there instead,
+e.g. s3://<bucket>/feedback/<yyyy>/<MMM>/<dd>/... beside s3://<bucket>/templates/.
+
 Every object is AES-256-GCM encrypted by the application before it is written
 (crypto.py); in S3 it is additionally encrypted with SSE-KMS. Names are hashes, so no
 extraction, feedback, template or patient identifier appears in an object name; dated
@@ -376,15 +379,36 @@ class LocalBackend:
         return sorted(n for n in names if n.startswith(prefix) and not n.rsplit('/', 1)[-1].startswith('.tmp-'))
 
 
-class S3Backend:
-    """Objects under s3://bucket/prefix/ with S3 conditional writes and SSE-KMS."""
+def _split_s3_uri(uri: str, setting: str) -> tuple[str, str]:
+    bucket, _, prefix = uri[5:].partition('/') if uri.startswith('s3://') else ('', '', '')
+    if not bucket:
+        raise ValueError(f'{setting} must look like s3://bucket/prefix/, got {uri!r}')
+    return bucket, (prefix.strip('/') + '/') if prefix.strip('/') else ''
 
-    def __init__(self, uri: str, client=None, kms_key_id: str = '', region: str | None = None):
-        bucket, _, prefix = uri[5:].partition('/') if uri.startswith('s3://') else ('', '', '')
-        if not bucket:
-            raise ValueError(f'SIGCARE_TEMPLATE_S3_URI must look like s3://bucket/prefix/, got {uri!r}')
-        self.bucket = bucket
-        self.prefix = (prefix.strip('/') + '/') if prefix.strip('/') else ''
+
+class S3Backend:
+    """Objects under s3://bucket/prefix/ with S3 conditional writes and SSE-KMS.
+
+    feedback_uri (SIGCARE_FEEDBACK_S3_URI), when given, is where the dated feedback files
+    go instead of <prefix>/feedback/: feedback/<yyyy>/<MMM>/<dd>/x.json.enc is stored as
+    <feedback prefix>/<yyyy>/<MMM>/<dd>/x.json.enc, e.g. a top-level feedback/ folder
+    beside templates/. Everything else stays under the template prefix.
+    """
+
+    def __init__(self, uri: str, client=None, kms_key_id: str = '', region: str | None = None,
+                 feedback_uri: str = ''):
+        self.bucket, self.prefix = _split_s3_uri(uri, 'SIGCARE_TEMPLATE_S3_URI')
+        self.feedback: tuple[str, str] | None = None
+        if feedback_uri:
+            fb_bucket, fb_prefix = _split_s3_uri(feedback_uri, 'SIGCARE_FEEDBACK_S3_URI')
+            if not fb_prefix:
+                # At the bucket root the day folders would sit among the worker's own
+                # <yyyy>/<MMM>/<dd>/input/ folders.
+                raise ValueError('SIGCARE_FEEDBACK_S3_URI needs a folder, e.g. s3://<bucket>/feedback/')
+            if fb_bucket == self.bucket and (fb_prefix.startswith(self.prefix) and self.prefix
+                                             or self.prefix.startswith(fb_prefix)):
+                raise ValueError('SIGCARE_FEEDBACK_S3_URI must not overlap SIGCARE_TEMPLATE_S3_URI')
+            self.feedback = (fb_bucket, fb_prefix)
         self.kms_key_id = kms_key_id
         if client is None:
             import boto3
@@ -394,7 +418,16 @@ class S3Backend:
         self.s3 = client
 
     def describe(self) -> str:
-        return f's3://{self.bucket}/{self.prefix}'
+        where = f's3://{self.bucket}/{self.prefix}'
+        if self.feedback:
+            where += f' (feedback: s3://{self.feedback[0]}/{self.feedback[1]})'
+        return where
+
+    def _locate(self, name: str) -> tuple[str, str]:
+        """(bucket, key) of a store object name."""
+        if self.feedback and name.startswith(DOCUMENT_ROOT):
+            return self.feedback[0], self.feedback[1] + name[len(DOCUMENT_ROOT):]
+        return self.bucket, self.prefix + name
 
     @staticmethod
     def _code(exc) -> str:
@@ -402,7 +435,8 @@ class S3Backend:
 
     def read(self, name: str, if_changed_from: str | None = None):
         from botocore.exceptions import ClientError
-        kwargs = {'Bucket': self.bucket, 'Key': self.prefix + name}
+        bucket, key = self._locate(name)
+        kwargs = {'Bucket': bucket, 'Key': key}
         if if_changed_from:
             kwargs['IfNoneMatch'] = if_changed_from
         try:
@@ -419,7 +453,8 @@ class S3Backend:
 
     def write(self, name: str, data: bytes, if_match: str | None = None, if_absent: bool = False) -> str:
         from botocore.exceptions import ClientError
-        kwargs: dict[str, Any] = {'Bucket': self.bucket, 'Key': self.prefix + name, 'Body': data,
+        bucket, key = self._locate(name)
+        kwargs: dict[str, Any] = {'Bucket': bucket, 'Key': key, 'Body': data,
                                   'ContentType': 'application/octet-stream', 'ServerSideEncryption': 'aws:kms'}
         if self.kms_key_id:
             kwargs['SSEKMSKeyId'] = self.kms_key_id
@@ -435,17 +470,22 @@ class S3Backend:
             raise
 
     def delete(self, name: str) -> None:
-        self.s3.delete_object(Bucket=self.bucket, Key=self.prefix + name)
+        bucket, key = self._locate(name)
+        self.s3.delete_object(Bucket=bucket, Key=key)
 
     def list(self, subdir: str) -> list[str]:
         return self.list_tree(f'{subdir}/')
 
     def list_tree(self, prefix: str) -> list[str]:
         """Every object whose name starts with prefix (S3 listing is recursive)."""
+        if self.feedback and prefix.startswith(DOCUMENT_ROOT):
+            bucket, root, back = self.feedback[0], self.feedback[1], DOCUMENT_ROOT
+            prefix = prefix[len(DOCUMENT_ROOT):]
+        else:
+            bucket, root, back = self.bucket, self.prefix, ''
         names = []
-        for page in self.s3.get_paginator('list_objects_v2').paginate(Bucket=self.bucket,
-                                                                      Prefix=f'{self.prefix}{prefix}'):
-            names += [o['Key'][len(self.prefix):] for o in page.get('Contents', []) if o['Key'].endswith('.enc')]
+        for page in self.s3.get_paginator('list_objects_v2').paginate(Bucket=bucket, Prefix=f'{root}{prefix}'):
+            names += [back + o['Key'][len(root):] for o in page.get('Contents', []) if o['Key'].endswith('.enc')]
         return sorted(names)
 
 
@@ -696,7 +736,8 @@ def make_backend(cfg):
     if cfg.store == 's3':
         if not cfg.s3_uri:
             raise ValueError('SIGCARE_TEMPLATE_STORE=s3 needs SIGCARE_TEMPLATE_S3_URI=s3://<bucket>/<prefix>/')
-        return S3Backend(cfg.s3_uri, kms_key_id=cfg.s3_kms_key_id, region=cfg.region)
+        return S3Backend(cfg.s3_uri, kms_key_id=cfg.s3_kms_key_id, region=cfg.region,
+                         feedback_uri=cfg.feedback_s3_uri)
     if cfg.store == 'local':
         return LocalBackend(cfg.store_dir)
     raise ValueError(f'Unknown SIGCARE_TEMPLATE_STORE: {cfg.store!r} (use s3 or local)')

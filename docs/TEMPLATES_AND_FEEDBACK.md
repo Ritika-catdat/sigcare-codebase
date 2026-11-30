@@ -215,6 +215,20 @@ s3://<bucket>/<prefix>/
   datakey.kms          only with SIGCARE_TEMPLATE_KMS_KEY_ID: the data key, wrapped by KMS
 ```
 
+**Feedback in its own folder.** Set `SIGCARE_FEEDBACK_S3_URI` (S3 store only) to keep the
+dated feedback files in a top-level folder beside the templates instead of under them:
+
+```
+s3://sigcare-test-bucket/templates/   SIGCARE_TEMPLATE_S3_URI: everything above except the dated files
+s3://sigcare-test-bucket/feedback/    SIGCARE_FEEDBACK_S3_URI: <yyyy>/<MMM>/<dd>/<extraction id>-<id>.json.enc
+```
+
+It must be a folder (not the bucket root, where it would sit among the worker's day
+folders) and must not overlap the template prefix. The instance role needs the same S3
+permissions on it (`FeedbackPrefix` in `deploy/templates/instance-permissions.yaml`).
+Files already stored under `<prefix>/feedback/` are not moved: copy them across with
+`aws s3 cp --recursive` before switching if they must be kept.
+
 * **Encryption** — every object is AES-256-GCM encrypted by the application before
   upload (key: `SIGCARE_TEMPLATE_ENCRYPTION_KEY`, from `sigcare-templates generate-key`,
   or a KMS-wrapped data key via `SIGCARE_TEMPLATE_KMS_KEY_ID`), and S3 encrypts it again

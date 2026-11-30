@@ -129,3 +129,65 @@ def test_make_store_uses_the_configured_s3_location(s3, monkeypatch):
     with pytest.raises(Exception):                         # wrong key: refuses at start-up
         monkeypatch.setenv('SIGCARE_TEMPLATE_ENCRYPTION_KEY', 'eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHg=')
         make_store(TemplateConfig(enabled=True, store='s3', s3_uri=URI, region='eu-west-2'))
+
+
+# --------------------------------------------------------------------------- separate feedback folder
+FEEDBACK_URI = f's3://{BUCKET}/feedback/'
+
+
+def split_store(client, key=KEY):
+    return EncryptedStore(S3Backend(URI, client=client, feedback_uri=FEEDBACK_URI), Cipher(key))
+
+
+def test_feedback_files_can_live_in_their_own_top_level_folder(s3):
+    eng = engine(store=split_store(s3))
+    response = prescription(**UNKNOWN)
+    out, meta = run(eng, response)
+    fixed = copy.deepcopy(out)
+    fixed['prisoner_number'] = 'A1234BC'
+    FeedbackService(eng).submit(feedback('fb-1', record=fixed))
+    assert Relearner(eng, lambda loc: response).retrain_windows()[0]['status'] == 'retrained'
+
+    keys = objects(s3)
+    dated = [k for k in keys if k.startswith('feedback/')]
+    # feedback/<yyyy>/<MMM>/<dd>/<extraction id>-<id>.json.enc, beside templates/
+    assert len(dated) == 1 and len(dated[0].split('/')) == 5 and dated[0].split('/')[-1].startswith('job-001-')
+    assert not any(k.startswith('templates/feedback/') for k in keys)
+    assert {k.split('/')[0] for k in keys} == {'templates', 'feedback'}
+    assert 'templates/templates.json.enc' in keys and any(k.startswith('templates/feedback-index/') for k in keys)
+    body = s3.get_object(Bucket=BUCKET, Key=dated[0])['Body'].read()
+    assert body[:4] == b'SGT1' and not any(v in body for v in PATIENT_VALUES)
+    assert s3.head_object(Bucket=BUCKET, Key=dated[0])['ServerSideEncryption'] == 'aws:kms'
+
+    # Another container sees and reads the same file through the store's names.
+    again = split_store(s3)
+    names = again.list_documents()
+    assert names == ['feedback/' + dated[0][len('feedback/'):]]
+    assert again.get_document(names[0])['approved_output']['prisoner_number'] == 'A1234BC'
+    day = '/'.join(names[0].split('/')[:4]) + '/'
+    assert again.list_documents(day) == names
+    again.delete_document(names[0])
+    assert not [k for k in objects(s3) if k.startswith('feedback/')]
+
+
+def test_feedback_location_must_be_a_folder_apart_from_the_templates(s3):
+    with pytest.raises(ValueError):
+        S3Backend(URI, client=s3, feedback_uri=f's3://{BUCKET}/')               # bucket root: among day folders
+    with pytest.raises(ValueError):
+        S3Backend(URI, client=s3, feedback_uri=f's3://{BUCKET}/templates/fb/')  # inside the template prefix
+    with pytest.raises(ValueError):
+        S3Backend(URI, client=s3, feedback_uri='feedback/')
+
+
+def test_make_store_reads_the_feedback_location_from_config(s3, monkeypatch):
+    monkeypatch.setenv('SIGCARE_TEMPLATE_ENCRYPTION_KEY', 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=')
+    monkeypatch.delenv('SIGCARE_TEMPLATE_KMS_KEY_ID', raising=False)
+    monkeypatch.setenv('SIGCARE_TEMPLATE_S3_URI', URI)
+    monkeypatch.setenv('SIGCARE_FEEDBACK_S3_URI', FEEDBACK_URI)
+    cfg = TemplateConfig.from_env()
+    assert cfg.feedback_s3_uri == FEEDBACK_URI
+    store = make_store(TemplateConfig(enabled=True, store='s3', s3_uri=URI, feedback_s3_uri=FEEDBACK_URI,
+                                      region='eu-west-2'))
+    store.put_document('feedback/2026/Nov/30/job-9-001-x.json.enc', {'a': 1})
+    assert 'feedback/2026/Nov/30/job-9-001-x.json.enc' in objects(s3)
+    assert store.get_document('feedback/2026/Nov/30/job-9-001-x.json.enc') == {'a': 1}
