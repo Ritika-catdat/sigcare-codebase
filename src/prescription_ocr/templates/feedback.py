@@ -273,6 +273,9 @@ def validate_feedback(payload: Any) -> dict:
     elif not _is_record(record):
         errors.append('approved_record does not look like a SigCare prescription record')
     else:
+        # The delivered JSON gives values as {"value", "coordinates"}; compare plain values.
+        from ..coordinates import strip_coordinates
+        record = strip_coordinates(record)
         out['approved_record'] = record
 
     extraction_id = payload.get('extraction_id')

@@ -669,7 +669,10 @@ def test_extract_prescription_pdf_records_the_ledger(tmp_path, monkeypatch):
     assert meta['extraction_id'] == 'jobz-003' and meta['template']['new_template']
     assert out['flag_for_review'] and any(r.startswith('New template') for r in out['review_reason'])
     ledger = eng.get_extraction('jobz-003')
-    assert ledger['output'] == out and ledger['prescription_location'] == 's3://b/split/p.pdf'
+    # Delivered with coordinates; the ledger keeps the plain contract the feedback is compared with.
+    from prescription_ocr.coordinates import strip_coordinates
+    assert ledger['output'] == strip_coordinates(out) and ledger['prescription_location'] == 's3://b/split/p.pdf'
+    assert out['patient_name']['value'] == 'Mr John Smith' and out['patient_name']['coordinates'][0]['page'] == 1
 
 
 def test_parallel_feedback_in_the_window_is_all_counted(tmp_path):

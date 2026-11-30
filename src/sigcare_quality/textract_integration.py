@@ -12,6 +12,7 @@ from botocore.config import Config as BotoConfig
 
 from prescription_ocr.config import Config
 from prescription_ocr.document_parser import Document
+from prescription_ocr.coordinates import with_coordinates
 from prescription_ocr.output_contract import build_output
 from prescription_ocr.prescription_extractor import extract
 from prescription_ocr.templates import get_engine
@@ -133,7 +134,8 @@ def extract_prescription_pdf(
         # Do not persist raw Textract blocks or the source PDF to an output bucket.
         templates = get_engine()
         internal = extract(response, source, config, templates=templates)
-        output = build_output(internal, Document(response), internal["extraction_metadata"]["handwriting"],
+        document = Document(response)
+        output = build_output(internal, document, internal["extraction_metadata"]["handwriting"],
                               source, bucket, key)
         match = internal["extraction_metadata"].get("_template_match")
         raw_output, learned_changes = output, []
@@ -151,7 +153,9 @@ def extract_prescription_pdf(
             except Exception:
                 # The extraction stands; only later comparison with the approved record is affected.
                 LOG.exception("Could not record extraction %s in the template ledger", source["prescription_id"])
-        return output
+        # Delivered form: every extracted value with its 4 corner points (coordinates.py).
+        # Review flags, learned rules and the ledger above all work on the plain contract.
+        return with_coordinates(output, internal, document)
 
     finally:
         if uploaded:

@@ -45,6 +45,13 @@ requests.post(f"{BASE_URL}/api/v1/feedback", json=approved_output, headers={"ACC
 Send exactly the structure SigCare delivered, with the user's corrections in place.
 Any of these shapes is accepted:
 
+**Values with coordinates.** SigCare delivers every value read from the page as
+`{"value": ..., "coordinates": [{"page": 1, "points": [4 corner points]}]}` (fields
+such as `patient_name`, `date_of_birth`, `postcode` and every table field such as
+`drug_name` or `dose`). Send it back in the same shape with the corrected **value**;
+the coordinates may be left as delivered, changed or dropped: they are ignored. Plain
+values (`"patient_name": "Mr John Smith"`, as in the examples below) are accepted too.
+
 **a) One prescription record** — the prescription JSON as delivered (`results[].prescription`):
 
 ```json

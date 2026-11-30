@@ -27,6 +27,7 @@ from .integrity import page_image
 from .observability import emit_metric, emit_metrics, submit_with_context
 from .monochrome import monochrome_copy
 from .textract_integration import extract_prescription_pdf, prescription_source
+from prescription_ocr.coordinates import with_coordinates
 from prescription_ocr.output_contract import failed_output
 from prescription_ocr.templates import get_engine
 
@@ -393,10 +394,10 @@ def extract_one(
         error = f"{type(exc).__name__}: {exc}"
         source = prescription_source(split_file, number, job_id,
                                      original_pdf_location, prescription_location)
-        return failed_output(source, [
+        return with_coordinates(failed_output(source, [
             "Structured extraction failed; manual review is required.",
             error,
-        ]), "ERROR", error
+        ])), "ERROR", error
 
 
 def _template_details(job_id: str, number: int) -> dict[str, Any]:

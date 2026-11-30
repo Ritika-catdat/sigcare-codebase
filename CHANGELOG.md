@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+**Breaking change to the prescription JSON:** every value read from the page is now
+delivered as `{"value": ..., "coordinates": [...]}` instead of a plain value, so a reader
+can show where on the page each value came from (`prescription_ocr/coordinates.py`).
+
+- `coordinates`: one entry per page, each `{"page": n, "points": [4 corners]}`. The corners
+  run top-left, top-right, bottom-right, bottom-left, as fractions of the page (0–1). The
+  page is the page of the split prescription PDF.
+- Covers the site name, the address and its parts, the patient name and its parts, the
+  date of birth, the prisoner number and the prescription date (with their `_transformed`
+  forms), every field of every in-possession, not-in-possession and allergy record, and
+  each handwritten note's `note`.
+- Confidences, counts, review flags, file names and locations stay plain values.
+- An empty value has `"coordinates": []`.
+- The box covers the words of the value, not its printed label.
+- Inside SigCare nothing changes: review rules, learned rules, the ledger and feedback
+  work on plain values. The feedback webhook accepts records in either shape.
+- **Downstream readers (Healthya intake) must read `field.value`.**
+
+Front-sheet detection: a page Tesseract cannot read but that is not blank is read again by
+Textract (`SIGCARE_FRONTSHEET_TEXTRACT_FALLBACK`), so a scanned charging sheet is removed.
+Templates are kept per form layout per site. `SIGCARE_FEEDBACK_S3_URI` keeps the feedback
+files in their own folder.
+
 ## 2.0.0 — 2026-11-27
 
 Enhancement release: form template repository with Amazon Nova (Lite or Pro), a feedback

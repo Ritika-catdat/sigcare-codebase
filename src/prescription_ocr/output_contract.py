@@ -212,27 +212,33 @@ def _record(row, fields):
     return out
 
 
-def _handwritten_notes(doc, handwriting):
+def note_groups(doc, handwriting):
+    """(text, words) of each handwritten note, in output order."""
     ids = set(handwriting.get('note_word_ids', []))
     if not ids:
         return []
     # Group handwritten words by the Textract LINE parent; do not fragment notes into words.
     seen = set()
-    notes = []
+    groups = []
     for line in doc.lines():
         words = [w for w in doc.child_words(line) if w.get('Id') in ids]
         if not words:
             continue
         text = ' '.join(w.get('Text', '') for w in words).strip()
         if text:
-            notes.append({'note': text, 'note_ocr_confidence': _avg([w.get('Confidence') for w in words])})
+            groups.append((text, words))
             seen.update(w.get('Id') for w in words)
     # Handle orphan words not associated with a LINE.
     for ident in sorted(ids - seen):
         word = doc.index.get(ident)
         if word and word.get('Text'):
-            notes.append({'note': word['Text'], 'note_ocr_confidence': _avg([word.get('Confidence')])})
-    return notes
+            groups.append((word['Text'], [word]))
+    return groups
+
+
+def _handwritten_notes(doc, handwriting):
+    return [{'note': text, 'note_ocr_confidence': _avg([w.get('Confidence') for w in words])}
+            for text, words in note_groups(doc, handwriting)]
 
 
 

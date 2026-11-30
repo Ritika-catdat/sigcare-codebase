@@ -12,6 +12,7 @@ from .patient_provider_extractor import extract_patient, extract_prescription_da
 from .medication_table_extractor import extract_tables
 from .handwriting_detector import detect_handwriting
 from .output_contract import build_output
+from .coordinates import with_coordinates
 from .schemas import label_overlay
 
 LOG = logging.getLogger(__name__)
@@ -130,6 +131,7 @@ def process_one(bucket, key, config=None, s3=None, ocr=None, version=None, origi
                                         source, raw_output=raw_result, learned_changes=learned_changes)
         except Exception:
             LOG.exception('Could not record extraction %s in the template ledger', source_id)
+    result = with_coordinates(result, internal, doc)
     s3.put_object(Bucket=output_bucket, Key=output_key,
                   Body=json_bytes(result), ContentType='application/json', ServerSideEncryption='AES256')
     if result['flag_for_review']:
