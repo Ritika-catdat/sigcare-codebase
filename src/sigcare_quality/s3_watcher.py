@@ -58,6 +58,8 @@ from botocore.exceptions import ClientError
 from .intake_client import DeliveryResult, IntakeClient
 from .observability import configure_logging, emit_metric, emit_metrics, log_context
 from .processing import JobStatus, now_iso, process_document
+from prescription_ocr.templates import check_configuration as check_template_configuration, get_engine
+from prescription_ocr.templates.feedback import Relearner, textract_reader
 
 # Fixed name: run as `python -m`, __name__ would be "__main__".
 LOG = logging.getLogger("sigcare_quality.s3_watcher")
@@ -458,8 +460,50 @@ class S3Watcher:
             else:
                 # Alarmed on when missing: no heartbeat means the worker is down or stuck.
                 emit_metric("Heartbeat")
+            self.template_retraining()
+            self.template_housekeeping()
             self._stop.wait(self.config.interval_seconds)
         LOG.info("Watcher stopped.")
+
+    def template_retraining(self) -> list[dict[str, Any]] | None:
+        """Every poll: retrain new templates that received feedback in their review window
+        since the last run (one cheap store read when there is nothing to do). Never raises."""
+        engine = get_engine()
+        if engine is None or not engine.cfg.feedback_enabled:
+            return None
+        try:
+            if not engine.store.query_gsi1("RETRAIN#PENDING"):
+                return []
+            results = Relearner(engine, textract_reader(engine.cfg.region)).retrain_windows()
+            emit_metrics({"TemplatesRetrained": sum(r.get("status") == "retrained" for r in results),
+                          "TemplateRetrainFailures": sum(r.get("status") in ("failed", "retry") for r in results)})
+            return results
+        except Exception:
+            LOG.exception("Template retraining failed; will retry next poll")
+            return None
+
+    def template_housekeeping(self, force: bool = False) -> dict[str, Any] | None:
+        """Hourly (SIGCARE_HOUSEKEEPING_INTERVAL_SECONDS): promote templates that qualify,
+        alert on templates nobody has reviewed, and relearn templates from queued
+        corrections. Never raises; does nothing when the template repository is off."""
+        engine = get_engine()
+        if engine is None:
+            return None
+        now = time.monotonic()
+        last = getattr(self, "_last_housekeeping", None)
+        if not force and last is not None and now - last < engine.cfg.housekeeping_interval_seconds:
+            return None
+        self._last_housekeeping = now
+        try:
+            summary = engine.housekeeping(remapper=Relearner(engine, textract_reader(engine.cfg.region)))
+            emit_metrics({"TemplatesPromoted": len(summary["promoted"]),
+                          "TemplatesAwaitingReview": summary["still_provisional"],
+                          "TemplatesRetrained": sum(r.get("status") == "retrained" for r in summary.get("retrained") or []),
+                          "TemplatesRelearned": sum(r.get("status") == "relearned" for r in summary["relearned"])})
+            return summary
+        except Exception:
+            LOG.exception("Template housekeeping failed; will retry next interval")
+            return None
 
     def stop(self, *_: Any) -> None:
         LOG.info("Stop requested; finishing the current file.")
@@ -473,6 +517,8 @@ def main() -> None:
     configure_logging("sigcare-worker")
     # Raises on a bad intake configuration so the worker fails at start, not per file.
     watcher = S3Watcher(WatcherConfig.from_env(), intake=IntakeClient.from_env())
+    # Same for the template store: no encryption key, no start.
+    check_template_configuration()
     signal.signal(signal.SIGTERM, watcher.stop)
     signal.signal(signal.SIGINT, watcher.stop)
     if args.once:

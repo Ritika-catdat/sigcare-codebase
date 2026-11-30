@@ -28,6 +28,7 @@ from .observability import emit_metric, emit_metrics, submit_with_context
 from .monochrome import monochrome_copy
 from .textract_integration import extract_prescription_pdf, prescription_source
 from prescription_ocr.output_contract import failed_output
+from prescription_ocr.templates import get_engine
 
 # Textract jobs are mostly waiting on AWS, so several prescriptions run in parallel.
 TEXTRACT_CONCURRENCY = int(os.getenv("SIGCARE_TEXTRACT_CONCURRENCY", "4"))
@@ -398,6 +399,23 @@ def extract_one(
         ]), "ERROR", error
 
 
+def _template_details(job_id: str, number: int) -> dict[str, Any]:
+    """extraction_id and template details beside a prescription (template repository on only).
+
+    The extraction_id is what the application team sends back with the approved
+    record; template details are kept out of the prescription contract itself."""
+    engine = get_engine()
+    if engine is None:
+        return {}
+    extraction_id = prescription_source(Path("x.pdf"), number, job_id)["prescription_id"]
+    try:
+        snapshot = engine.store.get(f"EXTRACTION#{extraction_id}", "SNAPSHOT") or {}
+    except Exception:
+        LOG.exception("Could not read template details for %s", extraction_id)
+        snapshot = {}
+    return {"extraction_id": extraction_id, "template": snapshot.get("template_meta")}
+
+
 def process_document(
     input_pdf: Path,
     job_dir: Path,
@@ -576,6 +594,7 @@ def process_document(
             "extraction_error": extraction_error,
             "prescription_json": relative(prescription_json_path),
             "prescription": prescription,
+            **_template_details(job_id, number),
         })
 
     overall_status = (

@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import json
 import logging
+from contextlib import nullcontext
 from pathlib import PurePosixPath
 import boto3
 from .config import Config
@@ -11,17 +12,31 @@ from .patient_provider_extractor import extract_patient, extract_prescription_da
 from .medication_table_extractor import extract_tables
 from .handwriting_detector import detect_handwriting
 from .output_contract import build_output
+from .schemas import label_overlay
 
 LOG = logging.getLogger(__name__)
 
 
-def extract(response, source, cfg=None):
+def extract(response, source, cfg=None, templates=None):
+    """Structured extraction of one prescription.
+
+    templates: optional TemplateEngine (prescription_ocr.templates). When given, the
+    form's template is matched or created first; its learned labels are used by the
+    extraction rules, empty patient fields are read from its label positions, and
+    outputs from new (provisional) templates are flagged for review.
+    """
     cfg = cfg or Config()
     doc = Document(response)
-    provider = extract_provider(doc)
-    patient = extract_patient(doc)
-    data, tables, review = extract_tables(doc, cfg)
-    handwriting = detect_handwriting(doc, tables, cfg)
+    match = templates.resolve(doc, source.get('prescription_id', '')) if templates else None
+    overlay = templates.overlay(match) if templates else None
+    with label_overlay(*overlay) if overlay else nullcontext():
+        provider = extract_provider(doc)
+        patient = extract_patient(doc)
+        data, tables, review = extract_tables(doc, cfg)
+        handwriting = detect_handwriting(doc, tables, cfg)
+    if templates:
+        templates.fill_from_anchors(doc, patient, match)
+        review.extend(templates.review_reasons(match))
     ignored_ids = {item['table_id'] for item in handwriting['handwritten_tables']}
     for kind, rows in data.items():
         data[kind] = [r for r in rows if r['_source']['table_id'] not in ignored_ids]
@@ -60,6 +75,9 @@ def extract(response, source, cfg=None):
             'tables': tables,
             'review_reasons': list(dict.fromkeys(review)),
             'model': 'AWS Textract TABLES+FORMS+LAYOUT; deterministic v1'
+                     + ('; template repository' if templates else ''),
+            # Present only when the template repository is in use.
+            **({'template': templates.metadata(match), '_template_match': match} if templates else {}),
         }
     }
 
@@ -95,11 +113,21 @@ def process_one(bucket, key, config=None, s3=None, ocr=None, version=None, origi
               'version':version, 'original_pdf_location':original_pdf_location,
               'prescription_number':prescription_number,
               'prescription_location':prescription_location}
-    internal = extract(response, source, config)
+    from .templates import get_engine  # local import: the package imports this module's siblings
+    templates = get_engine()
+    internal = extract(response, source, config, templates=templates)
     doc = Document(response)
     handwriting = internal['extraction_metadata']['handwriting']
     output_key = config.output_prefix.strip('/')+'/'+output_name
     result = build_output(internal, doc, handwriting, source, output_bucket, output_key)
+    raw_result, learned_changes = result, []
+    if templates is not None:
+        result, learned_changes = templates.apply_learned(result, internal['extraction_metadata'].get('_template_match'))
+        try:
+            templates.record_extraction(source_id, internal['extraction_metadata'].get('_template_match'), result,
+                                        source, raw_output=raw_result, learned_changes=learned_changes)
+        except Exception:
+            LOG.exception('Could not record extraction %s in the template ledger', source_id)
     s3.put_object(Bucket=output_bucket, Key=output_key,
                   Body=json_bytes(result), ContentType='application/json', ServerSideEncryption='AES256')
     if result['flag_for_review']:

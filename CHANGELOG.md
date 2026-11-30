@@ -1,0 +1,74 @@
+# Changelog
+
+## 2.0.0 — 2026-11-27
+
+Enhancement release: form template repository with Amazon Nova (Lite or Pro), a feedback
+webhook through which the application returns user-approved outputs, and learning from
+those approvals: each new template is retrained from all the feedback collected in its
+review window (7 days or 20 feedbacks, whichever comes first) as every feedback arrives,
+and a month-end learning run reads text and handwriting better. Everything is **off by default**; with it off, behaviour and the
+prescription JSON are identical to 0.x.
+
+Every approved record is stored as its own encrypted file in the S3 feedback folder of
+the day it was received (`feedback/<yyyy>/<MMM>/<dd>/`), with its prescription number,
+file name and extraction date, the OCR output sent and the user-approved output.
+
+Data protection: templates, the ledger, feedback and learned rules are kept encrypted
+(AES-256-GCM in the application plus S3 server-side encryption) in the S3 location set
+aside for templates; templates and learned rules contain no personal data; Nova receives
+printed labels only (no page images, no values); expired data is deleted.
+
+### Upgrade notes
+* No breaking changes. The prescription JSON contract (`output_contract.build_output`) is unchanged.
+* When templates are enabled, each entry in the job result's `results[]` gains two keys beside
+  `prescription`: `extraction_id` and `template`.
+* The application sends approved outputs back as delivered (a prescription record, a job result
+  or a list) to `POST /api/v1/feedback`; see `docs/FEEDBACK_WEBHOOK.md`.
+* To enable: create/choose the private template bucket and prefix, deploy
+  `deploy/templates/instance-permissions.yaml`, enable Nova Lite/Pro model access in Bedrock
+  (eu-west-2), generate a store key (`sigcare-templates generate-key`), set the new
+  `SIGCARE_TEMPLATE*`, `SIGCARE_NOVA_*`, `SIGCARE_FEEDBACK_*` and `SIGCARE_LEARNING_*`
+  variables (see `.env.example`), rebuild the image and restart both containers. With
+  templates on and no key or no S3 location, the containers refuse to start.
+* Publish only `/api/v1/feedback` to the application (HTTPS, IP-restricted).
+* New dependency: `cryptography`. Test dependencies in the `dev` extra (`pip install ".[dev]"`).
+* Docs: `docs/TEMPLATES_AND_FEEDBACK.md`; contract for the application team: `docs/FEEDBACK_WEBHOOK.md`.
+
+Switches: `SIGCARE_TEMPLATES_ENABLED` (templates) and `SIGCARE_FEEDBACK_ENABLED` (webhook,
+month-end learning and use of learned rules); `SIGCARE_NOVA_MODEL=lite|pro`. Tests: the
+original 119 pass untouched; 132 new (251 total).
+
+### New
+| Path | Purpose |
+|---|---|
+| `src/prescription_ocr/templates/config.py` | Settings (env): store, Nova lite/pro, lifecycle, feedback switch, learning schedule and thresholds |
+| `src/prescription_ocr/templates/crypto.py` | AES-256-GCM encryption, key from env or KMS envelope, key rotation |
+| `src/prescription_ocr/templates/store.py` | Encrypted store on S3 (conditional writes, shared by api and worker) or a local folder; retention purge; jittered backoff on write conflicts |
+| `src/prescription_ocr/templates/fingerprint.py` | Label inventory with personal-data filter, layout hash, layout similarity |
+| `src/prescription_ocr/templates/nova.py` | Nova Lite/Pro via Bedrock Converse (labels only): match confirmation and label→field mapping |
+| `src/prescription_ocr/templates/lifecycle.py` | Review window (7 days or 20 feedbacks, whichever first; ≥1 feedback), provisional / active / suspect / superseded rules |
+| `src/prescription_ocr/templates/engine.py` | Match-or-create, label overlay, anchor reading, review reasons, learned rules, ledger, housekeeping |
+| `src/prescription_ocr/templates/feedback.py` | Approved-output intake and comparison, dated feedback files (number, file name, extraction date, OCR and approved output), lifecycle effects, review-window retraining on every feedback from all the window's feedback (document voting, labels cached per document), queued relearning of active templates |
+| `src/prescription_ocr/templates/learning.py` | Month-end learning run: OCR word fixes, drug/allergy vocabulary, handwriting fixes and policies; held-back testing |
+| `src/prescription_ocr/templates/cli.py` | `sigcare-templates`: list/show/retrain/housekeeping, learn/model/report, manual feedback, encrypted export, generate-key, rekey |
+| `src/sigcare_quality/feedback_api.py` | `POST /api/v1/feedback`, `GET /api/v1/feedback/{id}` (HS256 JWT) |
+| `deploy/templates/instance-permissions.yaml` | Instance-role policy: S3 template location, Nova Lite/Pro, SNS alerts, optional KMS |
+| `docs/TEMPLATES_AND_FEEDBACK.md`, `docs/FEEDBACK_WEBHOOK.md` | How it works / contract for the application team |
+| `tests/test_templates_feedback.py`, `tests/test_feedback_webhook.py`, `tests/test_feedback_records.py`, `tests/test_template_store.py`, `tests/test_template_store_s3.py`, `tests/test_learning.py`, `tests/template_fixtures.py` | 132 tests |
+
+### Changed
+| Path | Change |
+|---|---|
+| `src/prescription_ocr/schemas.py` | `PATIENT`/`TABLES` became read-only views with a context-local `label_overlay()`; base aliases unchanged (`BASE_PATIENT`, `BASE_TABLES`) |
+| `src/prescription_ocr/prescription_extractor.py` | `extract(..., templates=None)`; template match, overlay, anchor fill, review reasons; `process_one` applies learned rules and records the ledger |
+| `src/sigcare_quality/textract_integration.py` | Uses the shared engine, applies learned rules, records the ledger, optional `meta` out-param |
+| `src/sigcare_quality/processing.py` | Adds `extraction_id` and `template` beside each prescription in the job result (templates on only) |
+| `src/sigcare_quality/s3_watcher.py` | Review-window retraining on every poll; hourly housekeeping (promotion, alerts, month-end learning, retention); refuses to start without a store key |
+| `src/sigcare_quality/api.py` | Mounts the feedback router; refuses to start without a store key; API version 2.0.0 |
+| `pyproject.toml` | Version 2.0.0, `cryptography` dependency, `sigcare-templates` script, `dev` extra (pytest, httpx, moto[s3]) |
+| `src/sigcare_quality/__init__.py`, `src/prescription_ocr/__init__.py` | `__version__ = "2.0.0"` |
+| `.env.example`, `README.md`, `DEPLOYMENT.md` | New settings and pointers |
+
+## 0.x
+Document integrity screening, front-sheet removal, splitting, quality/cleanup, Textract
+extraction, S3 worker, Healthya intake delivery, CloudWatch observability.

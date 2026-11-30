@@ -213,6 +213,17 @@ docker system prune -f                    # reclaim disk from old images
 docker volume ls | grep sigcare           # job outputs volume
 ```
 
+### 3.6 Template repository and feedback webhook (optional)
+Choose a private S3 bucket/prefix for templates (eu-west-2), add the instance-role
+permissions with `deploy/templates/instance-permissions.yaml` (that S3 location, Nova
+Lite/Pro, alerts, optional KMS key), enable Nova model access in Bedrock (eu-west-2),
+generate the store key (`sigcare-templates generate-key`), then set the
+`SIGCARE_TEMPLATE*`, `SIGCARE_NOVA_*`, `SIGCARE_FEEDBACK_*` and `SIGCARE_LEARNING_*`
+variables in `.env` (see `.env.example`). Keep the key in a separate, safe place:
+without it the store cannot be read. Publish only
+`/api/v1/feedback` to the application, over HTTPS and restricted to its IP ranges.
+Full steps: `docs/TEMPLATES_AND_FEEDBACK.md` section 5.
+
 ## 4. Environment variables
 
 See `.env.example`. The code reads `SIGCARE_*`, `AWS_REGION`, `POLL_SECONDS`

@@ -32,6 +32,9 @@ from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 import pytesseract
 
+from prescription_ocr.templates import check_configuration as check_template_configuration
+
+from .feedback_api import router as feedback_router
 from .observability import configure_logging, emit_metric, emit_metrics, log_context
 from .processing import JobStatus, process_document
 from .textract_integration import readiness_checks
@@ -52,13 +55,17 @@ JOB_EXECUTOR = ThreadPoolExecutor(max_workers=JOB_WORKERS, thread_name_prefix="s
 
 app = FastAPI(
     title=APP_NAME,
-    version="0.5.0",
+    version="2.0.0",
     description=(
         "Local test API: remove front sheets, split a combined prescription PDF, "
         "assess image quality, create OCR-oriented cleaned page images and extract "
         "structured prescription data with AWS Textract. PASS is not proof of authenticity."
     ),
 )
+# Approved-record feedback from the application (off unless SIGCARE_FEEDBACK_ENABLED=true).
+app.include_router(feedback_router)
+# With templates on, refuse to start without an encryption key (nothing is stored unencrypted).
+check_template_configuration()
 
 
 def _process_job(

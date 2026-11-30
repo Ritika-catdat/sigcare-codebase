@@ -1,0 +1,83 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  SigCare 2.0 template repository: permissions for the EC2 instance role. Templates,
+  the extraction ledger, feedback and learned rules are kept encrypted in the S3
+  location set aside for templates (SIGCARE_TEMPLATE_S3_URI). This policy allows
+  that location only, Nova Lite / Nova Pro (Amazon Bedrock, eu-west-2), stale-template
+  alerts (SNS) and, optionally, the KMS keys used for encryption.
+
+# Deploy (eu-west-2), by someone allowed to create IAM policies:
+#   aws cloudformation deploy --region eu-west-2 \
+#     --stack-name sigcare-staging-template-permissions \
+#     --template-file deploy/templates/instance-permissions.yaml \
+#     --capabilities CAPABILITY_NAMED_IAM \
+#     --parameter-overrides InstanceRoleName=<role> TemplateBucketName=<bucket> TemplatePrefix=templates/
+
+Parameters:
+  InstanceRoleName:
+    Type: String
+    Description: Existing IAM role of the EC2 instance that runs the api and worker containers.
+  TemplateBucketName:
+    Type: String
+    Description: Bucket of SIGCARE_TEMPLATE_S3_URI (keep it private, versioned and in eu-west-2).
+  TemplatePrefix:
+    Type: String
+    Default: templates/
+    AllowedPattern: "^[A-Za-z0-9!_.*'()/-]*/$"
+    Description: Prefix of SIGCARE_TEMPLATE_S3_URI, ending with "/".
+  AlertTopicArn:
+    Type: String
+    Default: arn:aws:sns:eu-west-2:329286678954:sigcare-staging-alerts
+    Description: Existing SNS topic for alerts (SIGCARE_ALERT_TOPIC_ARN).
+  KmsKeyArn:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional. ARN of the KMS key used for SIGCARE_TEMPLATE_S3_KMS_KEY_ID (S3 SSE-KMS)
+      and/or SIGCARE_TEMPLATE_KMS_KEY_ID (wraps the store's data key). Leave empty when
+      using SSE-S3 and SIGCARE_TEMPLATE_ENCRYPTION_KEY.
+
+Conditions:
+  UseKms: !Not [!Equals [!Ref KmsKeyArn, ""]]
+
+Resources:
+  TemplateRepositoryPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: SigCare template repository - S3 template location, Nova, alerts, KMS.
+      Roles: [!Ref InstanceRoleName]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: TemplateObjects
+            Effect: Allow
+            Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+            Resource: !Sub "arn:${AWS::Partition}:s3:::${TemplateBucketName}/${TemplatePrefix}*"
+          - Sid: TemplateListing
+            Effect: Allow
+            Action: s3:ListBucket
+            Resource: !Sub "arn:${AWS::Partition}:s3:::${TemplateBucketName}"
+            Condition:
+              StringLike:
+                s3:prefix: !Sub "${TemplatePrefix}*"
+          - Sid: Nova
+            Effect: Allow
+            Action: bedrock:InvokeModel
+            Resource:
+              - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/amazon.nova-lite-v1:0"
+              - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/amazon.nova-pro-v1:0"
+          - Sid: StaleTemplateAlerts
+            Effect: Allow
+            Action: sns:Publish
+            Resource: !Ref AlertTopicArn
+          - !If
+            - UseKms
+            - Sid: TemplateKmsKey
+              Effect: Allow
+              Action: [kms:GenerateDataKey, kms:Decrypt, kms:Encrypt]
+              Resource: !Ref KmsKeyArn
+            - !Ref AWS::NoValue
+
+Outputs:
+  PolicyArn:
+    Value: !Ref TemplateRepositoryPolicy

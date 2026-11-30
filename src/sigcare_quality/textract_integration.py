@@ -14,6 +14,7 @@ from prescription_ocr.config import Config
 from prescription_ocr.document_parser import Document
 from prescription_ocr.output_contract import build_output
 from prescription_ocr.prescription_extractor import extract
+from prescription_ocr.templates import get_engine
 from prescription_ocr.textract_ocr import TextractOCR
 
 LOG = logging.getLogger(__name__)
@@ -79,11 +80,15 @@ def extract_prescription_pdf(
     original_pdf_location: str = "",
     prescription_location: str = "",
     textract_pdf: Path | None = None,
+    meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Extract one prescription into the downstream JSON contract.
 
     textract_pdf, when given, is the file uploaded to Textract (a black-and-white copy of
     a tinted prescription); names and locations in the output stay those of pdf_path.
+
+    meta, when given, is filled with the extraction id and template details (kept out
+    of the prescription contract; processing adds them beside it in the job result).
 
     Uses a temporary private S3 object that is deleted in a finally block.
     Block/word ids and bounding boxes stay internal; only the contract is returned.
@@ -126,9 +131,27 @@ def extract_prescription_pdf(
                                      original_pdf_location, prescription_location)
 
         # Do not persist raw Textract blocks or the source PDF to an output bucket.
-        internal = extract(response, source, config)
-        return build_output(internal, Document(response), internal["extraction_metadata"]["handwriting"],
-                            source, bucket, key)
+        templates = get_engine()
+        internal = extract(response, source, config, templates=templates)
+        output = build_output(internal, Document(response), internal["extraction_metadata"]["handwriting"],
+                              source, bucket, key)
+        match = internal["extraction_metadata"].get("_template_match")
+        raw_output, learned_changes = output, []
+        if templates is not None:
+            # Rules learned from approved records (month-end run): OCR and handwriting fixes.
+            output, learned_changes = templates.apply_learned(output, match)
+        if meta is not None:
+            meta["extraction_id"] = source["prescription_id"]
+            meta["template"] = internal["extraction_metadata"].get("template")
+            meta["learned_corrections"] = len(learned_changes)
+        if templates is not None:
+            try:
+                templates.record_extraction(source["prescription_id"], match, output, source,
+                                            raw_output=raw_output, learned_changes=learned_changes)
+            except Exception:
+                # The extraction stands; only later comparison with the approved record is affected.
+                LOG.exception("Could not record extraction %s in the template ledger", source["prescription_id"])
+        return output
 
     finally:
         if uploaded:

@@ -57,3 +57,24 @@ output/
 ```
 
 `PASS` means no configured technical rule fired; it does not mean genuine. `REVIEW` means inspect the original. Starter thresholds need calibration on representative Sigcare samples.
+
+## Running the tests
+```bash
+pip install -e ".[dev]"
+python -m pytest -q
+```
+No AWS access is needed: Textract and Bedrock are stubbed and S3 is simulated.
+The `tesseract` binary must be installed (it is in the Docker image).
+
+## Template repository and feedback loop (optional)
+Each prescription form layout is kept as a template. New layouts are learned
+automatically (extraction rules plus Amazon Nova Lite or Pro), saved straight away and
+their outputs flagged for review during a review window of 7 days or 20 feedbacks,
+whichever comes first. Approved outputs come back from the application through
+`POST /api/v1/feedback`: each feedback in the window retrains the new template from all
+the window's feedback so far, and a month-end learning run uses them to read text and
+handwriting better. Everything is kept
+encrypted in the S3 location set aside for templates; templates and learned rules
+contain no personal data. Off by default (`SIGCARE_TEMPLATES_ENABLED=false`,
+`SIGCARE_FEEDBACK_ENABLED=false`). See `docs/TEMPLATES_AND_FEEDBACK.md` and, for the
+application team, `docs/FEEDBACK_WEBHOOK.md`.

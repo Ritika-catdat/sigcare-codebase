@@ -1,7 +1,10 @@
 import re
+from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from difflib import SequenceMatcher
 
-PATIENT = {
+BASE_PATIENT = {
     'name': ['patient name', 'name of patient', 'patient'],
     'date_of_birth': ['date of birth', 'dob', 'birth date'],
     'age': ['patient age', 'age'],
@@ -9,7 +12,7 @@ PATIENT = {
     'wing': ['wing'],
     'landing_cell': ['landing cell', 'landing / cell', 'landing/cell', 'landing', 'cell', 'landing location']
 }
-TABLES = {
+BASE_TABLES = {
     'in_possession_medicines': {
         'drug_name': ['drug name', 'medicine name', 'medication name', 'drug'],
         'dose': ['dose', 'dosage'],
@@ -44,6 +47,68 @@ TABLES = {
         'end_date': ['end date', 'stop date', 'date ended']
     }
 }
+# ---------------------------------------------------------------------------
+# Per-template label overlay
+# ---------------------------------------------------------------------------
+# A template can add the exact label wording a form uses ("Inmate No." for
+# prisoner_number, "Medicine" for drug_name). label_overlay() applies those extra
+# aliases to PATIENT and TABLES for the current thread/context only, so parallel
+# extractions using different templates never see each other's labels.
+_OVERLAY = ContextVar('sigcare_label_overlay', default=None)
+
+
+class _SchemaView(Mapping):
+    """Read-only view of a schema that includes the active template overlay."""
+
+    def __init__(self, base, key):
+        self._base, self._key = base, key
+
+    def _data(self):
+        overlay = _OVERLAY.get()
+        return overlay[self._key] if overlay else self._base
+
+    def __getitem__(self, item):
+        return self._data()[item]
+
+    def __iter__(self):
+        return iter(self._data())
+
+    def __len__(self):
+        return len(self._data())
+
+    def __repr__(self):
+        return repr(self._data())
+
+
+PATIENT = _SchemaView(BASE_PATIENT, 'patient')
+TABLES = _SchemaView(BASE_TABLES, 'tables')
+
+
+def _merge(base, extra):
+    out = list(base)
+    for alias in extra or []:
+        if isinstance(alias, str) and alias.strip() and norm(alias) not in {norm(a) for a in out}:
+            out.append(alias)
+    return out
+
+
+@contextmanager
+def label_overlay(patient=None, tables=None):
+    """Use extra template aliases inside the block. Unknown fields are ignored."""
+    patient, tables = patient or {}, tables or {}
+    merged = {
+        'patient': {field: _merge(aliases, patient.get(field)) for field, aliases in BASE_PATIENT.items()},
+        'tables': {kind: {field: _merge(aliases, (tables.get(kind) or {}).get(field))
+                          for field, aliases in schema.items()}
+                   for kind, schema in BASE_TABLES.items()},
+    }
+    token = _OVERLAY.set(merged)
+    try:
+        yield
+    finally:
+        _OVERLAY.reset(token)
+
+
 CRITICAL_FIELDS = {'in_possession_medicines': {'drug_name', 'dose'},
                    # Checked only for the columns the table has: "Dose" or the administration column.
                    'not_in_possession_medicines': {'drug_name', 'dose', 'administration_dose_time_description'},

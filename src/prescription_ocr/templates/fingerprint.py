@@ -1,0 +1,210 @@
+"""Label inventory and layout fingerprint of a prescription page.
+
+A template is identified by its printed labels (form keys, table column headers,
+section titles, "Label:" text) and where they sit on the page.
+
+No personal data goes into a template (UK GDPR data minimisation). A text is never
+kept as a label when it:
+  * contains a digit or "@" (dates, NHS/prisoner numbers, phone numbers, emails);
+  * contains a title or salutation (Mr, Mrs, Dr, ...), as names do;
+  * equals, or (two words or more) appears inside, any value on the same page
+    (form values, text after a colon, table body cells);
+  * is a section title without any form vocabulary ("John Smith" printed as a heading).
+Values themselves are never collected.
+"""
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+
+from ..schemas import PATIENT, TABLES, match_score, norm
+
+MAX_LABEL_CHARS = 60
+TITLE_TYPES = {'LAYOUT_TITLE', 'LAYOUT_SECTION_HEADER'}
+_DIGIT = re.compile(r'\d')
+_ALL_ALIASES = [a for aliases in PATIENT.values() for a in aliases] + \
+               [a for schema in TABLES.values() for aliases in schema.values() for a in aliases]
+SALUTATIONS = {'mr', 'mrs', 'ms', 'miss', 'mx', 'master', 'dr', 'prof', 'professor', 'sir', 'dame',
+               'lady', 'lord', 'rev', 'revd', 'fr', 'sr'}
+# A section title is kept only if it names a part of the form or the service.
+FORM_VOCABULARY = {w for a in _ALL_ALIASES for w in norm(a).split() if len(w) > 2} | {
+    'medication', 'medications', 'medicine', 'medicines', 'possession', 'allergy', 'allergies',
+    'sensitivities', 'prescription', 'prescriptions', 'prescribing', 'chart', 'record', 'records',
+    'details', 'summary', 'information', 'patient', 'healthcare', 'health', 'care', 'nhs', 'hmp',
+    'hmyoi', 'yoi', 'prison', 'service', 'services', 'pharmacy', 'clinic', 'practice', 'surgery',
+    'trust', 'centre', 'center', 'unit', 'administration', 'current', 'repeat', 'acute', 'notes',
+    'signature', 'authorisation', 'authorization', 'clinician', 'prescriber'}
+
+
+def page_values(doc) -> set[str]:
+    """Normalised value texts on the page: form values, text after a colon, table body cells."""
+    values = set()
+    for pair in doc.form_pairs():
+        if pair['value'].strip():
+            values.add(norm(pair['value']))
+    for line in doc.lines():
+        text = line.get('Text', '')
+        if ':' in text and text.split(':', 1)[1].strip():
+            values.add(norm(text.split(':', 1)[1]))
+    for table in doc.tables:
+        grid = doc.table_grid(table)
+        if not grid:
+            continue
+        first = min(r for r, _ in grid)
+        for (r, _c), cell in grid.items():
+            if cell.text and r != first and not cell.is_header:
+                values.add(norm(cell.text.split(':', 1)[1] if ':' in cell.text else cell.text))
+    return {v for v in values if v}
+
+
+def is_personal(text: str, values: set[str] | None = None) -> bool:
+    """True when a text could identify a person and must not be stored as a label."""
+    t = _clean(text)
+    if _DIGIT.search(t) or '@' in t:
+        return True
+    words = norm(t).split()
+    if any(w in SALUTATIONS for w in words):
+        return True
+    n = ' '.join(words)
+    for value in values or ():
+        if n == value or (len(words) >= 2 and f' {n} ' in f' {value} '):
+            return True
+    return False
+
+
+def _clean(text: str) -> str:
+    return ' '.join(str(text or '').split()).strip(' :;-')
+
+
+def _labelish(text: str) -> bool:
+    t = _clean(text)
+    return (2 <= len(t) <= MAX_LABEL_CHARS and not _DIGIT.search(t)
+            and sum(ch.isalpha() for ch in t) >= 2 and len(t.split()) <= 7)
+
+
+def _known(text: str) -> bool:
+    return match_score(text, _ALL_ALIASES) >= .72
+
+
+def _box(doc, block) -> list[float]:
+    b = doc.reading_box(block) if isinstance(block, dict) else block
+    return [round(b.get('Left', 0), 4), round(b.get('Top', 0), 4),
+            round(b.get('Width', 0), 4), round(b.get('Height', 0), 4)]
+
+
+def label_inventory(doc) -> list[dict]:
+    """Labels on the page, in reading order, each with a short id (L1, L2, ...)."""
+    found: list[dict] = []
+    values = page_values(doc)
+
+    def add(text, kind, page, box, **extra):
+        text = _clean(text)
+        if not _labelish(text) or is_personal(text, values):
+            return
+        if kind == 'title' and not set(norm(text).split()) & FORM_VOCABULARY:
+            return
+        found.append({'text': text, 'norm': norm(text), 'kind': kind, 'page': page, 'box': box, **extra})
+
+    # Form keys from Textract FORMS ("Patient name", "DOB").
+    for pair in doc.form_pairs():
+        add(pair['key'], 'form_key', pair['page'], _box(doc, pair['key_block']))
+
+    # Section titles from Textract LAYOUT ("In Possession Medication").
+    for block in doc.blocks:
+        if block.get('BlockType') in TITLE_TYPES:
+            add(doc.text_of(block) or ' '.join(doc.text_of(doc.index[i]) for i in doc.related(block, 'CHILD')
+                                                if i in doc.index),
+                'title', block.get('Page', 1), _box(doc, block))
+
+    # Inline labels: the text before a colon on a printed line ("Prisoner No: A1234BC").
+    # The box covers the label words only, so the value beside it is never inside it.
+    for line in doc.lines():
+        text = line.get('Text', '')
+        if ':' in text:
+            label, _, rest = text.partition(':')
+            words, label_words = doc.in_reading_order(doc.child_words(line)), []
+            for w in words:
+                label_words.append(w)
+                if ':' in w.get('Text', ''):
+                    break
+            boxes = [doc.reading_box(w) for w in label_words] or [doc.reading_box(line)]
+            left = min(b.get('Left', 0) for b in boxes)
+            top = min(b.get('Top', 0) for b in boxes)
+            right = max(b.get('Left', 0) + b.get('Width', 0) for b in boxes)
+            bottom = max(b.get('Top', 0) + b.get('Height', 0) for b in boxes)
+            add(label, 'inline_label', line.get('Page', 1),
+                [round(left, 4), round(top, 4), round(right - left, 4), round(bottom - top, 4)],
+                has_value=bool(rest.strip()), line_id=line.get('Id'))
+
+    # Table labels: header rows, cells Textract marked as column headers, "Label:" cells
+    # and cells that read as a known label. Value cells are never collected.
+    from ..medication_table_extractor import header_for  # local import: avoids a cycle
+    for t_index, table in enumerate(doc.tables):
+        grid = doc.table_grid(table)
+        if not grid:
+            continue
+        title = ' '.join(doc.text_of(doc.index[i]) for i in doc.related(table, 'TABLE_TITLE') if i in doc.index)
+        try:
+            context = ' '.join(l.get('Text', '') for l in doc.adjacent_lines(table))
+        except Exception:
+            context = ''
+        score, kind, _mapping, header_row = header_for(grid, title, context)
+        for (r, c), cell in sorted(grid.items()):
+            if not cell.text:
+                continue
+            is_header_row = score >= .45 and r == header_row
+            if is_header_row or cell.is_header:
+                add(cell.text, 'column_header', cell.page, _box(doc, cell.bbox or {}),
+                    table=t_index, col=c, table_kind=kind if score >= .45 else None)
+            elif ':' in cell.text:
+                add(cell.text.split(':', 1)[0], 'cell_label', cell.page, _box(doc, cell.bbox or {}), table=t_index, col=c)
+            elif _known(cell.text):
+                add(cell.text, 'cell_label', cell.page, _box(doc, cell.bbox or {}), table=t_index, col=c)
+
+    # One entry per label text and position; ids in reading order.
+    seen, out = set(), []
+    for item in sorted(found, key=lambda x: (x['page'], x['box'][1], x['box'][0])):
+        key = (item['norm'], item['page'], round(item['box'][0], 2), round(item['box'][1], 2))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({**item, 'id': f'L{len(out) + 1}'})
+    return out
+
+
+def layout_hash(inventory: list[dict]) -> str:
+    """Stable hash of the set of label texts; identical forms share it."""
+    texts = sorted({i['norm'] for i in inventory})
+    return hashlib.sha256('\n'.join(texts).encode()).hexdigest()[:32]
+
+
+def _centre(box):
+    return box[0] + box[2] / 2, box[1] + box[3] / 2
+
+
+def similarity(a: list[dict], b: list[dict]) -> float:
+    """0..1: shared label texts (70%) and how close the shared labels sit (30%)."""
+    if not a or not b:
+        return 0.0
+    first_a, first_b = {}, {}
+    for item in a:
+        first_a.setdefault(item['norm'], item)
+    for item in b:
+        first_b.setdefault(item['norm'], item)
+    common = set(first_a) & set(first_b)
+    if not common:
+        return 0.0
+    jaccard = len(common) / len(set(first_a) | set(first_b))
+    position = 0.0
+    for text in common:
+        (ax, ay), (bx, by) = _centre(first_a[text]['box']), _centre(first_b[text]['box'])
+        position += max(0.0, 1 - math.hypot(ax - bx, ay - by) / .15)
+    position /= len(common)
+    return round(.7 * jaccard + .3 * position, 4)
+
+
+def compact(inventory: list[dict]) -> list[dict]:
+    """The form stored in a template: no runtime-only keys."""
+    keep = ('id', 'text', 'norm', 'kind', 'page', 'box', 'table', 'col', 'table_kind')
+    return [{k: item[k] for k in keep if k in item and item[k] is not None} for item in inventory]
