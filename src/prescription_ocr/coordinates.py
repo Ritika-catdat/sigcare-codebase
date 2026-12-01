@@ -17,13 +17,19 @@ The delivered prescription JSON gives every extracted value with its position:
   a value (first_name, city, postcode) are boxed on their own words; transformed values
   (date_of_birth_transformed) take the position of the date they come from.
 
-Everything else (confidences, counts, review flags, file names, locations) stays a plain
+Each review reason is delivered the same way, {"value": "<reason>", "coordinates": [...]},
+pointing at what it is about: the record, field, handwritten note, table or low-confidence
+line (several boxes when it concerns several places; [] when it concerns the prescription
+as a whole, e.g. a missing field or a new template).
+
+Everything else (confidences, counts, flag_for_review, file names, locations) stays a plain
 value. Inside SigCare the contract stays plain: review rules, learned rules, the ledger and
 the feedback comparison never see coordinates; strip_coordinates() undoes the wrapping for
 approved records sent back by the application.
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .output_contract import ALLERGY_FIELDS, IN_FIELDS, NOT_FIELDS, note_groups
@@ -181,12 +187,102 @@ def with_coordinates(output: dict, internal: dict | None = None, doc=None) -> di
     for index, note in enumerate(out.get('hand_written_notes') or []):
         note = dict(note)
         if NOTE_FIELD in note:
-            words = []
-            if index < len(groups):
-                words = [{'page': w.get('Page') or 1, 'box': (w.get('Geometry') or {}).get('BoundingBox') or {},
-                          'polygon': (w.get('Geometry') or {}).get('Polygon') or [], 'text': w.get('Text', '')}
-                         for w in groups[index][1] if (w.get('Geometry') or {}).get('BoundingBox')]
-            note[NOTE_FIELD] = located(note[NOTE_FIELD], regions(words) if words else [])
+            words = [_word_item(w) for w in groups[index][1]] if index < len(groups) else []
+            note[NOTE_FIELD] = located(note[NOTE_FIELD], regions([w for w in words if w]))
         notes.append(note)
     out['hand_written_notes'] = notes
+    if 'review_reason' in out:
+        context = {'doc': doc, 'internal': internal, 'out': out}
+        out['review_reason'] = [located(reason, reason_coordinates(str(reason), context))
+                                for reason in output.get('review_reason') or []]
     return out
+
+
+def _word_item(word: dict) -> dict | None:
+    geometry = word.get('Geometry') or {}
+    if not geometry.get('BoundingBox'):
+        return None
+    return {'page': word.get('Page') or 1, 'box': geometry['BoundingBox'],
+            'polygon': geometry.get('Polygon') or [], 'text': word.get('Text', '')}
+
+
+# --------------------------------------------------------------------------- review reasons
+# Where each review reason points on the page. A reason may have several boxes (one per
+# field, line or table); a reason about the whole prescription (missing fields, template
+# review, Textract warnings) has none.
+RECORD_REASON = re.compile(r'^(in_possession|not_in_possession|allergy) record (\d+): (.*)$')
+ROW_REASON = re.compile(r'^(in_possession_medicines|not_in_possession_medicines|allergies) page (\d+) row (\d+): (.*)$')
+UNCLASSIFIED_TABLE = re.compile(r'^Unclassified table on page \d+ \(block ([^)]+)\)$')
+HANDWRITTEN_TABLES = re.compile(r'^Fully handwritten table\(s\) excluded: (.*)$')
+LOW_CONFIDENCE = 90.0
+
+
+def _field_coordinates(doc, row: dict, name: str) -> list[dict]:
+    return _coordinates(doc, (row.get('_provenance') or {}).get(name), row.get(name))
+
+
+def _row_coordinates(doc, row: dict) -> list[dict]:
+    """The whole record: every word of every field, one box per page."""
+    items = []
+    for name, prov in (row.get('_provenance') or {}).items():
+        if row.get(name) not in (None, ''):
+            items += _select(_items(doc, prov), str(row.get(name)))
+    return regions(items)
+
+
+def _block_coordinates(doc, block_id: str) -> list[dict]:
+    block = doc.index.get(block_id.strip()) if doc is not None else None
+    item = _word_item(block) if block else None
+    return regions([item]) if item else []
+
+
+def reason_coordinates(reason: str, context: dict) -> list[dict]:
+    doc, internal, out = context['doc'], context['internal'] or {}, context['out']
+    if doc is None or not internal:
+        return []
+    match = RECORD_REASON.match(reason)
+    if match:
+        section, index, text = match.group(1), int(match.group(2)) - 1, match.group(3)
+        rows = internal.get(SECTIONS[section][0]) or []
+        if not 0 <= index < len(rows):
+            return []
+        if text.startswith('medication notes'):
+            return _field_coordinates(doc, rows[index], 'medication_notes')
+        if text.startswith('script notes'):
+            return _field_coordinates(doc, rows[index], 'script_notes')
+        return _row_coordinates(doc, rows[index])
+    match = ROW_REASON.match(reason)
+    if match:
+        kind, page, row_no, text = match.group(1), int(match.group(2)), int(match.group(3)), match.group(4)
+        row = next((r for r in internal.get(kind) or []
+                    if (r.get('_source') or {}).get('page') == page and (r.get('_source') or {}).get('row') == row_no),
+                   None)
+        if row is None:
+            return []
+        fields = SECTIONS[{'in_possession_medicines': 'in_possession', 'not_in_possession_medicines': 'not_in_possession',
+                           'allergies': 'allergy'}[kind]][1]
+        named = [f for f in fields if re.search(rf'\b{f}\b', text)]
+        if text.startswith('Missing critical fields') or not named:
+            return _row_coordinates(doc, row)
+        boxes = [c for f in named for c in _field_coordinates(doc, row, f)]
+        return boxes or _row_coordinates(doc, row)
+    match = UNCLASSIFIED_TABLE.match(reason)
+    if match:
+        return _block_coordinates(doc, match.group(1))
+    match = HANDWRITTEN_TABLES.match(reason)
+    if match:
+        return [c for tid in match.group(1).split(',') for c in _block_coordinates(doc, tid)]
+    if reason == 'Handwritten notes present':
+        return [c for note in out.get('hand_written_notes') or []
+                for c in (note.get(NOTE_FIELD) or {}).get('coordinates') or []]
+    if reason.startswith('Identification OCR confidence'):
+        return [c for name in ('patient_name', 'date_of_birth', 'prisoner_number')
+                for c in (out.get(name) or {}).get('coordinates') or []]
+    if reason.startswith('Overall OCR confidence below'):
+        boxes = []
+        for line in doc.lines():
+            low = [_word_item(w) for w in doc.child_words(line)
+                   if isinstance(w.get('Confidence'), (int, float)) and w['Confidence'] < LOW_CONFIDENCE]
+            boxes += regions([w for w in low if w])
+        return boxes
+    return []

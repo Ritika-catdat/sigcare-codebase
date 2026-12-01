@@ -13,7 +13,11 @@ can show where on the page each value came from (`prescription_ocr/coordinates.p
   date of birth, the prisoner number and the prescription date (with their `_transformed`
   forms), every field of every in-possession, not-in-possession and allergy record, and
   each handwritten note's `note`.
-- Confidences, counts, review flags, file names and locations stay plain values.
+- Every `review_reason` entry is `{"value": "<reason>", "coordinates": [...]}` too, pointing at
+  what it is about: the record or field, the handwritten notes, the table, the identity
+  fields, or the lines read with low confidence. It can have several boxes, and has `[]` when
+  it concerns the whole prescription (a missing field, a new template, Textract warnings).
+- Confidences, counts, `flag_for_review`, file names and locations stay plain values.
 - An empty value has `"coordinates": []`.
 - The box covers the words of the value, not its printed label.
 - Inside SigCare nothing changes: review rules, learned rules, the ledger and feedback

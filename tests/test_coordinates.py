@@ -38,7 +38,7 @@ def test_every_extracted_value_has_four_corner_points():
     for name in ('drug_name', 'dose', 'start_date', 'days_duration', 'quantity'):
         assert record[name]['value'] == plain_record[name] and len(record[name]['coordinates'][0]['points']) == 4
     # Not read from the page: unchanged plain values.
-    for name in ('overall_ocr_confidence', 'identification_ocr_confidence', 'flag_for_review', 'review_reason',
+    for name in ('overall_ocr_confidence', 'identification_ocr_confidence', 'flag_for_review',
                  'file_name', 'prescription_number', 'prescription_location', 'in_possession_record_count'):
         assert out[name] == plain[name]
     assert record['record_ocr_confidence'] == plain_record['record_ocr_confidence']
@@ -100,7 +100,8 @@ def test_handwritten_notes_are_located():
 def test_failed_extraction_keeps_the_same_shape():
     out = with_coordinates(failed_output(SOURCE, ['Textract failed']))
     assert out['patient_name'] == {'value': '', 'coordinates': []}
-    assert out['in_possession'] == [] and out['review_reason'] == ['Textract failed']
+    assert out['in_possession'] == []
+    assert out['review_reason'] == [{'value': 'Textract failed', 'coordinates': []}]
 
 
 def test_strip_coordinates_gives_back_the_plain_contract():
@@ -125,3 +126,75 @@ def test_feedback_accepts_the_delivered_shape():
     assert result['status'] == 'accepted'
     # Only the corrected value counts; coordinates are never differences.
     assert result['change_counts'] == {'mapping': 1, 'ocr': 0, 'handwriting': 0, 'other': 0}
+
+
+# --------------------------------------------------------------------------- review reasons
+from prescription_ocr.coordinates import reason_coordinates  # noqa: E402
+
+
+def _context(f):
+    """A page with one in-possession row whose notes say "Take with food" (row 2 of its table)."""
+    f.title('HMP Example Healthcare', .30, .03)
+    notes = f.line('Take with food', .60, .50)
+    drug = f.line('Sertraline 50mg tablets', .08, .50)
+    doc = Document(f.response())
+    row = {'drug_name': 'Sertraline 50mg tablets', 'medication_notes': 'Take with food', 'dose': '',
+           '_provenance': {'drug_name': doc.provenance([drug]), 'medication_notes': doc.provenance([notes])},
+           '_source': {'page': 1, 'row': 2}}
+    return {'doc': doc, 'internal': {'in_possession_medicines': [row]}, 'out': {}}
+
+
+def test_every_review_reason_is_delivered_with_coordinates():
+    plain, out = delivered(prescription())
+    assert [r['value'] for r in out['review_reason']] == plain['review_reason']
+    assert all(set(r) == {'value', 'coordinates'} for r in out['review_reason'])
+
+
+def test_record_reasons_point_at_the_field_or_the_row():
+    ctx = _context(Form())
+    notes = reason_coordinates('in_possession record 1: medication notes present', ctx)
+    assert len(notes) == 1 and box(notes)[0] >= .59 and abs(box(notes)[1] - .50) < .01
+    row = reason_coordinates('in_possession record 1: OCR confidence below 0.9: 0.8500', ctx)
+    assert box(row)[0] < .09 and box(row)[2] > .6                     # drug name to notes
+    named = reason_coordinates('in_possession_medicines page 1 row 2: Low OCR confidence: medication_notes', ctx)
+    assert named == notes
+    missing = reason_coordinates('in_possession_medicines page 1 row 2: Missing critical fields: dose', ctx)
+    assert missing == row                                             # nothing to box but the row
+    assert reason_coordinates('in_possession record 9: medication notes present', ctx) == []
+    assert reason_coordinates('in_possession_medicines page 1 row 7: Missing critical fields: dose', ctx) == []
+
+
+def test_reasons_about_the_whole_prescription_have_none():
+    ctx = _context(Form())
+    for reason in ('Missing required patient field: prisoner_number', 'Provider not identified',
+                   'New template tpl_1 v1: outputs are reviewed for 7 days or 20 feedbacks',
+                   "Textract warnings: [{'ErrorCode': 'X'}]", 'Neither in_possession nor not_in_possession contains a record'):
+        assert reason_coordinates(reason, ctx) == []
+
+
+def test_identification_and_handwriting_reasons():
+    f = Form()
+    f.title('HMP Example Healthcare', .30, .03)
+    f.line('Example Road, Exampletown, EX1 2AB', .30, .055)
+    f.line('Patient Name: Mr John Smith', .08, .10)
+    f.line('Date of Birth: 19 Dec 1990', .08, .13)
+    f.line('Prisoner Number: A1234BC', .08, .16)
+    f.line('Please review dose on Monday', .08, .80, text_type='HANDWRITING')
+    _, out = delivered(f.response())
+    ctx = {'doc': Document(f.response()), 'internal': {'patient': {}}, 'out': out}
+    ident = reason_coordinates('Identification OCR confidence below 0.9: 0.8000', ctx)
+    assert [round(box([c])[1], 2) for c in ident] == [.10, .13, .16]
+    hand = reason_coordinates('Handwritten notes present', ctx)
+    assert hand == out['hand_written_notes'][0]['note']['coordinates']
+    delivered_reason = next(r for r in out['review_reason'] if r['value'] == 'Handwritten notes present')
+    assert delivered_reason['coordinates'] == hand
+
+
+def test_overall_confidence_points_at_the_poorly_read_lines():
+    f = Form()
+    f.title('HMP Example Healthcare', .30, .03)
+    f.line('Paracetamol 500mg tablets', .08, .40)
+    f.line('Sertra1ine 5Omg', .08, .60, conf=55.0)
+    ctx = {'doc': Document(f.response()), 'internal': {'patient': {}}, 'out': {}}
+    low = reason_coordinates('Overall OCR confidence below 0.9: 0.8500', ctx)
+    assert len(low) == 1 and abs(box(low)[1] - .60) < .01

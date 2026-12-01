@@ -131,7 +131,7 @@ def test_extraction_failure_is_recorded_not_raised(tmp_path, monkeypatch):
     assert status == "ERROR"
     assert "SIGCARE_TEXTRACT_STAGING_BUCKET" in error
     # Same contract as a successful extraction, flagged with the reason.
-    assert result["flag_for_review"] is True and error in result["review_reason"]
+    assert result["flag_for_review"] is True and error in [r["value"] for r in result["review_reason"]]
     assert (result["file_name"], result["prescription_number"]) == ("p.pdf", "1")
     assert result["prescription_location"] == "s3://b/p.pdf"
 

@@ -667,7 +667,7 @@ def test_extract_prescription_pdf_records_the_ledger(tmp_path, monkeypatch):
     finally:
         reset_engine(None)
     assert meta['extraction_id'] == 'jobz-003' and meta['template']['new_template']
-    assert out['flag_for_review'] and any(r.startswith('New template') for r in out['review_reason'])
+    assert out['flag_for_review'] and any(r['value'].startswith('New template') for r in out['review_reason'])
     ledger = eng.get_extraction('jobz-003')
     # Delivered with coordinates; the ledger keeps the plain contract the feedback is compared with.
     from prescription_ocr.coordinates import strip_coordinates
