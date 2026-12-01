@@ -125,23 +125,36 @@ class NovaLite:
         return self.validate_mapping(self._ask(prompt), inventory)
 
     @staticmethod
+    def _label_id(spec) -> str | None:
+        """The label id in one answer entry. Nova Lite does not always keep to the reply
+        format: a column may come back as "L5", {"label": "L5", ...}, {"id": "L5"} or ["L5"]."""
+        if isinstance(spec, dict):
+            spec = spec.get('label', spec.get('id'))
+        if isinstance(spec, list):
+            spec = spec[0] if len(spec) == 1 else None
+        return spec if isinstance(spec, str) else None
+
+    @staticmethod
     def validate_mapping(answer: dict, inventory: list[dict]) -> dict:
         ids = {item['id'] for item in inventory}
         used: set[str] = set()
         out: dict[str, Any] = {'patient': {}, 'tables': {}}
-        for field, spec in (answer.get('patient') or {}).items():
+        patient = answer.get('patient') if isinstance(answer, dict) else None
+        for field, spec in (patient if isinstance(patient, dict) else {}).items():
             if field not in PATIENT_FIELDS or not spec:
                 continue
-            label = spec.get('label') if isinstance(spec, dict) else spec
+            label = NovaLite._label_id(spec)
             position = spec.get('position', 'right') if isinstance(spec, dict) else 'right'
             if label in ids and label not in used:
                 used.add(label)
                 out['patient'][field] = {'label': label,
                                          'position': position if position in POSITIONS else 'right'}
-        for kind, columns in (answer.get('tables') or {}).items():
+        tables = answer.get('tables') if isinstance(answer, dict) else None
+        for kind, columns in (tables if isinstance(tables, dict) else {}).items():
             if kind not in TABLE_FIELDS or not isinstance(columns, dict):
                 continue
-            for field, label in columns.items():
+            for field, spec in columns.items():
+                label = NovaLite._label_id(spec)
                 if field in TABLE_FIELDS[kind] and label in ids and label not in used:
                     used.add(label)
                     out['tables'].setdefault(kind, {})[field] = label

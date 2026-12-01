@@ -29,7 +29,7 @@ from typing import Any
 from ..schemas import BASE_PATIENT, BASE_TABLES, map_headers, match_score, norm
 from . import lifecycle as lc
 from .fingerprint import compact, label_inventory, layout_hash, same_site, similarity, site_key, site_name
-from .nova import NovaError, NovaLite
+from .nova import NovaLite
 from .store import ConditionFailed, Put, Store, Update, make_store
 
 LOG = logging.getLogger(__name__)
@@ -181,8 +181,8 @@ class TemplateEngine:
                     if chosen:
                         best = next((s, t) for s, t in shortlist if t['template_id'] == chosen)
                         return TemplateMatch(self._maybe_promote(best[1]), 'nova_confirmed', best[0])
-                except NovaError as exc:
-                    LOG.warning('Nova Lite match check failed: %s', exc)
+                except Exception as exc:  # NovaError, or an answer in an unexpected shape
+                    LOG.warning('Nova Lite match check failed: %s: %s', type(exc).__name__, exc)
                     best_score, best = shortlist[0]
                     return TemplateMatch(self._maybe_promote(best), 'unconfirmed', best_score,
                                          notes=[f'Template match {best["template_id"]} not confirmed '
@@ -285,8 +285,8 @@ class TemplateEngine:
                     nova_map = self.nova.map_fields(compact(inventory), known=mapping)
                     mapping = self.merge_mapping(mapping, nova_map)
                     source = 'rules+nova'
-                except NovaError as exc:
-                    LOG.warning('Nova Lite field mapping failed: %s', exc)
+                except Exception as exc:  # NovaError, or an answer in an unexpected shape
+                    LOG.warning('Nova Lite field mapping failed: %s: %s', type(exc).__name__, exc)
                     notes.append('New template mapped by rules only; Nova Lite unavailable')
             # Whatever is still unmapped keeps the rules' approximate reading.
             mapping = self.merge_mapping(mapping, self.rule_mapping(inventory))

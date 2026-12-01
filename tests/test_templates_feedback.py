@@ -629,6 +629,35 @@ def test_nova_request_is_labels_only_and_answer_is_validated():
     assert 'A1234BC' not in prompt and 'John Smith' not in prompt and '1990' not in prompt
 
 
+def test_nova_answer_in_another_shape_is_read_not_crashed():
+    # Nova Lite returned a column as {"label": id} instead of the id: "unhashable type: 'dict'".
+    from prescription_ocr.templates.fingerprint import compact, label_inventory
+    from prescription_ocr.templates.nova import NovaLite
+    inv = compact(label_inventory(Document(prescription(**UNKNOWN))))
+    ids = {i['text']: i['id'] for i in inv}
+    answer = json.dumps({'patient': {'prisoner_number': [ids['Inmate Ref']]},
+                         'tables': {'in_possession_medicines': {'drug_name': {'label': ids['Medicine']},
+                                                                'dose': {'id': None},
+                                                                'route': ['L1', 'L2'],
+                                                                'frequency': 5}}})
+    out = NovaLite(CFG, client=_Bedrock(answer)).map_fields(inv)
+    assert out == {'patient': {'prisoner_number': {'label': ids['Inmate Ref'], 'position': 'right'}},
+                   'tables': {'in_possession_medicines': {'drug_name': ids['Medicine']}}}
+    assert NovaLite.validate_mapping({'patient': 'x', 'tables': ['y']}, inv) == {'patient': {}, 'tables': {}}
+
+
+def test_unexpected_nova_failure_still_creates_template():
+    class Broken(FakeNova):
+        def map_fields(self, *a, **k):
+            raise TypeError("unhashable type: 'dict'")
+    eng = engine(Broken())
+    out, meta = run(eng, prescription(**UNKNOWN))
+    assert meta['new_template'] and meta['template_id']
+    assert not any('could not run' in r for r in out['review_reason'])
+    assert any('Nova Lite unavailable' in r for r in out['review_reason'])
+    assert eng.get_template(meta['template_id'], 1)['mapping_source'] == 'rules'
+
+
 def test_nova_bad_answers_raise_nova_error():
     from prescription_ocr.templates.nova import NovaError, NovaLite
     with pytest.raises(NovaError):

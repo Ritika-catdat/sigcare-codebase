@@ -29,6 +29,11 @@ Textract (`SIGCARE_FRONTSHEET_TEXTRACT_FALLBACK`), so a scanned charging sheet i
 Templates are kept per form layout per site. `SIGCARE_FEEDBACK_S3_URI` keeps the feedback
 files in their own folder.
 
+Fix: a Nova Lite answer that gave a column as `{"label": "L5"}` (or a list) instead of
+`"L5"` stopped the template check ("Template check could not run: TypeError"). Such
+answers are now read, and any unexpected Nova failure falls back to the rules, so the
+template is still created ("mapped by rules only").
+
 ## 2.0.0 — 2026-11-27
 
 Enhancement release: form template repository with Amazon Nova (Lite or Pro), a feedback
