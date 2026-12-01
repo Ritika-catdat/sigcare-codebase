@@ -185,12 +185,12 @@ class TemplateEngine:
                     LOG.warning('Nova Lite match check failed: %s: %s', type(exc).__name__, exc)
                     best_score, best = shortlist[0]
                     return TemplateMatch(self._maybe_promote(best), 'unconfirmed', best_score,
-                                         notes=[f'Template match {best["template_id"]} not confirmed '
+                                         notes=['Template match not confirmed '
                                                 f'(similarity {best_score:.2f}); Nova Lite unavailable'])
             else:
                 best_score, best = shortlist[0]
                 return TemplateMatch(self._maybe_promote(best), 'unconfirmed', best_score,
-                                     notes=[f'Template match {best["template_id"]} not confirmed '
+                                     notes=['Template match not confirmed '
                                             f'(similarity {best_score:.2f})'])
 
         return self._create(doc, inventory, lhash, extraction_id, site, skey)

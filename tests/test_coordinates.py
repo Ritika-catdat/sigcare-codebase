@@ -167,7 +167,7 @@ def test_record_reasons_point_at_the_field_or_the_row():
 def test_reasons_about_the_whole_prescription_have_none():
     ctx = _context(Form())
     for reason in ('Missing required patient field: prisoner_number', 'Provider not identified',
-                   'New template tpl_1 v1: outputs are reviewed for 7 days or 20 feedbacks',
+                   'New template: outputs are reviewed for 7 days or 20 feedbacks',
                    "Textract warnings: [{'ErrorCode': 'X'}]", 'Neither in_possession nor not_in_possession contains a record'):
         assert reason_coordinates(reason, ctx) == []
 

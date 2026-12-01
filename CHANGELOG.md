@@ -34,6 +34,10 @@ Fix: a Nova Lite answer that gave a column as `{"label": "L5"}` (or a list) inst
 answers are now read, and any unexpected Nova failure falls back to the rules, so the
 template is still created ("mapped by rules only").
 
+Review reasons no longer name the template: "New template: outputs are reviewed …",
+"Corrected template: …", "Template match not confirmed (similarity 0.82)". The template
+id and version stay in the job result's `template` details beside each prescription.
+
 ## 2.0.0 — 2026-11-27
 
 Enhancement release: form template repository with Amazon Nova (Lite or Pro), a feedback

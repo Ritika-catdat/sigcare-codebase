@@ -104,21 +104,20 @@ def decide_effect(status: str | None, template_change: bool, in_window: bool = F
 
 def review_reason(template: dict, cfg, window: dict | None = None) -> str | None:
     status = template.get('status')
-    tid, ver = template.get('template_id'), template.get('version')
     if status in (PROVISIONAL, SUPERSEDED) and window and window.get('state') == 'open':
         count, corrections = int(window.get('feedback') or 0), int(window.get('corrections') or 0)
         first = 'New template' if int(window.get('window_no') or 1) == 1 else 'Corrected template'
-        reason = (f'{first} {tid} v{ver}: outputs are reviewed for {cfg.review_window_days} days or '
+        reason = (f'{first}: outputs are reviewed for {cfg.review_window_days} days or '
                   f'{cfg.fast_track_reviews} feedbacks, whichever comes first (at least {cfg.min_reviewed} '
                   f'needed); {count} feedback(s) so far')
         if corrections:
             reason += f', {corrections} with corrections (retrained on all of them)'
         return reason
     if status == PROVISIONAL:
-        return (f'New template {tid} v{ver}: outputs are reviewed for {cfg.review_window_days} days or '
+        return (f'New template: outputs are reviewed for {cfg.review_window_days} days or '
                 f'{cfg.fast_track_reviews} feedbacks, whichever comes first (at least {cfg.min_reviewed} needed)')
     if status == SUSPECT:
-        return f'Template {tid} v{ver} had a correction requested; outputs are reviewed until it is relearned'
+        return 'The form template had a correction requested; outputs are reviewed until it is relearned'
     if status == SUPERSEDED:
-        return f'Template {tid} v{ver} was corrected; outputs are reviewed until the corrected version is learned'
+        return 'The form template was corrected; outputs are reviewed until the corrected version is learned'
     return None

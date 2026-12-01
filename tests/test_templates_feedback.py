@@ -90,7 +90,8 @@ def test_new_template_is_saved_provisional_and_output_flagged():
     out, meta = run(eng, prescription())
     assert meta['new_template'] and meta['template_status'] == 'provisional' and meta['match_route'] == 'new'
     assert out['flag_for_review']
-    assert out['review_reason'][0].startswith(f"New template {meta['template_id']} v1")
+    assert out['review_reason'][0].startswith('New template: outputs are reviewed')
+    assert not any('tpl_' in r for r in out['review_reason'])          # no template id in the output
     t = eng.get_template(meta['template_id'], 1)
     assert t['status'] == 'provisional' and t['mapping_source'] == 'rules'
     # labels the rules know are mapped without Nova; no patient values are stored in the template
@@ -291,7 +292,7 @@ def test_correction_on_new_template_is_collected_and_retrained_at_once():
     assert eng.window(tid)['started_at'] == window['started_at']
     out4, meta4 = run(eng, prescription(name='Ms Fourth', prisoner='D4444DD', **UNKNOWN), 'job-004')
     assert meta4['template_version'] == 2 and out4['prisoner_number'] == 'D4444DD' and out4['flag_for_review']
-    assert any(r.startswith(f'New template {tid} v2') for r in out4['review_reason'])
+    assert any(r.startswith('New template: ') for r in out4['review_reason'])
 def test_duplicate_feedback_and_unknown_extraction():
     eng = engine()
     run(eng, prescription())
@@ -354,7 +355,7 @@ def test_relearning_from_approved_values_fixes_the_next_extraction():
     assert meta2['template_version'] == 2 and meta2['template_status'] == 'provisional'
     assert out2['prisoner_number'] == 'B9876ZZ'
     assert out2['in_possession'][0]['drug_name'] == 'Paracetamol 500mg tablets'
-    assert out2['review_reason'][0].startswith(f"New template {meta['template_id']} v2")
+    assert out2['review_reason'][0].startswith('New template: ')
     assert eng.store.query_gsi1('RETRAIN#PENDING') == []
 def test_relearning_reads_unlabelled_value_below_label():
     eng = engine()
@@ -550,7 +551,8 @@ def test_corrected_version_of_an_active_template_opens_a_new_window():
     window = eng.window(tid)
     assert window['window_no'] == 2 and window['state'] == 'open' and window['feedback'] == 0
     out, meta2 = run(eng, prescription(name='Ms Next', **UNKNOWN), 'job-101')
-    assert any(r.startswith(f'Corrected template {tid} v2') for r in out['review_reason'])
+    assert meta2['template_version'] == 2
+    assert any(r.startswith('Corrected template: ') for r in out['review_reason'])
     assert approve_as_sent(eng, 'fb-y', 'job-101')['effect'] == 'counted'
 
 
