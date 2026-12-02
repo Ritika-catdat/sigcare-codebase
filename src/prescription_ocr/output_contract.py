@@ -6,6 +6,9 @@ from pathlib import PurePosixPath
 IN_FIELDS = ('drug_name','dose','script_notes','start_date','days_duration','quantity','medication_type','possession_quantity','possession_interval','medication_notes','prescriber_name','prescriber')
 NOT_FIELDS = ('drug_name','dose','administration_dose_time_description','start_date','end_date','days_duration','quantity','issuer','medication_notes','prescriber_name','prescriber')
 ALLERGY_FIELDS = ('start_date','end_date','allergy_or_sensitivity')
+# In-possession and not-in-possession records: [{"column_header": ..., "value": ...}] for
+# each column the schema has no field for.
+OTHER_COLUMNS, OTHER_HEADER, OTHER_VALUE = 'other_columns', 'column_header', 'value'
 
 
 def _str(value):
@@ -209,6 +212,11 @@ def _record(row, fields):
                 _avg([_provenance_confidence(provenance.get(name))]) if out[name].strip() else '')
     confidences = [_provenance_confidence(provenance.get(k)) for k in fields if row.get(k) not in (None, '')]
     out['record_ocr_confidence'] = _avg(confidences)
+    if fields is not ALLERGY_FIELDS:
+        # Columns the schema does not know, under their printed headings, so nothing on
+        # the form is lost. They do not count towards the record's confidence.
+        out[OTHER_COLUMNS] = [{OTHER_HEADER: name, OTHER_VALUE: _str(value)}
+                              for name, value in (row.get('_other') or {}).items()]
     return out
 
 

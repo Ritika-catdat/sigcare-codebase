@@ -94,7 +94,8 @@ and `comment`.
 `address`, `prescription_date`, and every row of `in_possession`, `not_in_possession`
 and `allergy`, field by field (rows are matched by drug name / allergy, so reordering is
 fine; added and removed rows count as corrections). Confidence fields, counts and flags
-are ignored, and case and spacing differences are not treated as corrections. Where a
+are ignored, as is `other_columns` (columns SigCare has no field for), and case and
+spacing differences are not treated as corrections. Where a
 value was delivered with a `[handwritten: ...]` marker, send the value the user settled
 on — this is how SigCare learns to read handwriting.
 

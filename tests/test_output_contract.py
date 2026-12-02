@@ -23,7 +23,7 @@ def test_exact_output_schema_and_confidences():
     assert result['in_possession'][0]['record_ocr_confidence'] == 99
     fields = list(IN_FIELDS)
     fields.insert(fields.index('script_notes') + 1, 'script_notes_ocr_confidence')
-    assert list(result['in_possession'][0]) == fields + ['record_ocr_confidence']
+    assert list(result['in_possession'][0]) == fields + ['record_ocr_confidence', 'other_columns']
     assert result['overall_ocr_confidence'] == 99
     assert result['original_pdf_location'] == ''
     assert result['prescription_number'] == ''
@@ -37,7 +37,7 @@ def test_record_shapes_and_handwriting_notes():
     record = _record(row, NOT_FIELDS)
     assert record['record_ocr_confidence'] == 89
     assert record['prescriber'] == ''
-    assert list(record) == list(NOT_FIELDS)+['record_ocr_confidence']
+    assert list(record) == list(NOT_FIELDS)+['record_ocr_confidence', 'other_columns'] and record['other_columns'] == []
     assert list(_record({}, ALLERGY_FIELDS)) == list(ALLERGY_FIELDS)+['record_ocr_confidence']
     blocks = [
         {'BlockType':'WORD','Id':'w1','Page':1,'Text':'Please','Confidence':84,'TextType':'HANDWRITING'},

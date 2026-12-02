@@ -41,6 +41,81 @@ def merge_into(record, fields, provenance, separators=None):
         record['_provenance'][field] = {'components': [before, provenance[field]]} if before else provenance[field]
 
 
+# Medicine tables whose columns are read whatever their headings: a column the schema
+# does not know is delivered under its printed heading ("other_columns").
+OPEN_TABLES = ('in_possession_medicines', 'not_in_possession_medicines')
+
+
+def other_column_names(grid, header_row, mapping, kind):
+    """{column index: printed heading} of the columns the schema did not map."""
+    if kind not in OPEN_TABLES:
+        return {}
+    rows = sorted({r for r, _ in grid})
+    header = cells_in_row(grid, header_row)
+    above = [r for r in rows if r < header_row]
+    upper = cells_in_row(grid, above[-1]) if above else [None] * len(header)
+    mapped, names = set(mapping.values()), {}
+    for ix, cell in enumerate(header):
+        if ix in mapped:
+            continue
+        text = ' '.join((cell.text if cell else '').split()) or ' '.join(
+            (upper[ix].text if ix < len(upper) and upper[ix] else '').split())
+        name = text or f'Column {ix + 1}'
+        while name in names.values():
+            name += ' (2)'
+        names[ix] = name
+    return names
+
+
+def other_values(doc, cells, names):
+    """Text and provenance of the unmapped columns in one row."""
+    values, provenance = {}, {}
+    for ix, name in names.items():
+        cell = cells[ix] if ix < len(cells) else None
+        if cell and norm(cell.text):
+            values[name] = cell.text.strip()
+            provenance[name] = doc.provenance(cell.block_ids, cell.word_ids, cell.page)
+    return values, provenance
+
+
+def merge_other(record, values, provenance):
+    store = record.setdefault('_other', {})
+    prov = record.setdefault('_other_provenance', {})
+    for name, value in values.items():
+        store[name] = f'{store[name]} {value}' if store.get(name) else value
+        prov[name] = {'components': [prov[name], provenance[name]]} if prov.get(name) else provenance[name]
+
+
+def heading_kind(doc, table):
+    """The medicine table named by the heading printed right above this table, or None:
+    "IN Possession Prescriptions" -> in possession, "NOT in Possession ..." -> not in possession.
+    Only the nearest line above that overlaps the table across the page counts."""
+    box = doc.reading_box(table)
+    left, right, top = box.get('Left', 0), box.get('Left', 0) + box.get('Width', 0), box.get('Top', 0)
+    lines = []
+    for line in doc.adjacent_lines(table):
+        b = doc.reading_box(line)
+        if b.get('Left', 0) < right and b.get('Left', 0) + b.get('Width', 0) > left and b.get('Top', 0) < top:
+            lines.append((top - b.get('Top', 0), norm(line.get('Text', ''))))
+    if not lines:
+        return None
+    text = min(lines)[1]
+    if re.search(r'\b(not|non) (in )?possession\b', text):
+        return 'not_in_possession_medicines'
+    if re.search(r'\bin possession\b', text):
+        return 'in_possession_medicines'
+    return None
+
+
+def heading_mapping(grid, kind):
+    """(header row, mapping) when one of the first rows has a drug column for this kind."""
+    for r in sorted({r for r, _ in grid})[:3]:
+        mapping = map_headers([c.text if c else '' for c in cells_in_row(grid, r)], TABLES[kind])
+        if 'drug_name' in mapping:
+            return r, mapping
+    return None, {}
+
+
 # Lines closer than this many word heights are lines of one wrapped cell, not two rows:
 # printed lines in a cell sit about a third of a line apart, while ruled rows also have the
 # ruling line and the cell padding between them.
@@ -276,6 +351,14 @@ def extract_tables(doc, cfg):
         context = ' '.join(l.get('Text', '') for l in doc.adjacent_lines(table))
         score, kind, mapping, header_row = header_for(grid, title, context)
         if score < cfg.min_table_header_score:
+            # A short table ("Drug name | Script Notes") under a printed "IN Possession" /
+            # "NOT in Possession" heading is that table, whatever its other headings.
+            named = heading_kind(doc, table)
+            row_no, named_mapping = heading_mapping(grid, named) if named else (None, {})
+            if row_no is not None:
+                kind, mapping, header_row, score = named, named_mapping, row_no, cfg.min_table_header_score
+        other_names = {}
+        if score < cfg.min_table_header_score:
             # Headerless continuation is allowed only when the prior classified table is
             # from an earlier page and column counts are compatible.
             columns = max(c for _, c in grid)
@@ -283,6 +366,7 @@ def extract_tables(doc, cfg):
                 kind = previous['kind']
                 mapping = previous['mapping']
                 header_row = 0
+                other_names = previous['other']
                 score = previous['score'] * .75
             else:
                 # Only a table with a medicine/allergy column is worth a reviewer's time. Other
@@ -300,7 +384,10 @@ def extract_tables(doc, cfg):
                 previous = None
                 continue
         columns = max(c for _, c in grid)
-        previous = {'kind':kind,'mapping':mapping,'columns':columns,'page':table.get('Page',1),'score':score}
+        if header_row:
+            other_names = other_column_names(grid, header_row, mapping, kind)
+        previous = {'kind':kind,'mapping':mapping,'columns':columns,'page':table.get('Page',1),'score':score,
+                    'other':other_names}
         meta = {'table_id':table['Id'],'page':table.get('Page',1),'type':kind,
                 'header_score':round(score,3), 'row_count':0}
         table_meta.append(meta)
@@ -330,12 +417,14 @@ def extract_tables(doc, cfg):
                             handwriting[field] = handwritten_words(doc, cell)
                 if not any(v for v in fields.values()):
                     continue
+                others, other_provenance = other_values(doc, cells, other_names)
                 split_struck_numbers(doc, cells, fields, handwriting)
                 if open_record is not None and is_wrapped_line(doc, upper_cells, cells, open_record, fields):
                     # One printed row that Textract cut into a row per line: put it back together.
                     merge_into(open_record, fields, provenance,
                                {f: _separator(doc, field_cells.get(f), c) for f, c in row_cells.items()})
                     merge_handwriting(open_record, handwriting)
+                    merge_other(open_record, others, other_provenance)
                     upper_cells = cells
                     field_cells.update(row_cells)
                     continue
@@ -348,6 +437,7 @@ def extract_tables(doc, cfg):
                     # of emitting a second, mostly blank one.
                     merge_into(last, fields, provenance)
                     merge_handwriting(last, handwriting)
+                    merge_other(last, others, other_provenance)
                     continue
                 if partial:
                     # No medicine/allergy and nothing to attach it to (e.g. an empty table whose
@@ -356,6 +446,8 @@ def extract_tables(doc, cfg):
                     continue
                 record = {**fields, '_provenance': provenance, '_handwritten': handwriting, '_columns': set(mapping),
                           '_source': {'page':table.get('Page',1), 'table_id':table['Id'], 'row':r}}
+                if kind in OPEN_TABLES:
+                    record['_other'], record['_other_provenance'] = others, other_provenance
                 result[kind].append(record)
                 meta['row_count'] += 1
                 open_record, upper_cells, field_cells = record, cells, row_cells

@@ -32,7 +32,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .output_contract import ALLERGY_FIELDS, IN_FIELDS, NOT_FIELDS, note_groups
+from .output_contract import ALLERGY_FIELDS, IN_FIELDS, NOT_FIELDS, OTHER_COLUMNS, OTHER_HEADER, OTHER_VALUE, note_groups
 from .schemas import norm
 
 # Top-level values that are read from the page, and the extraction field they come from.
@@ -178,6 +178,13 @@ def with_coordinates(output: dict, internal: dict | None = None, doc=None) -> di
             for name in fields:
                 if name in record:
                     record[name] = located(record[name], _coordinates(doc, provenance.get(name), record[name]))
+            if OTHER_COLUMNS in record:
+                others = (rows[index].get('_other_provenance') or {}) if index < len(rows) else {}
+                record[OTHER_COLUMNS] = [
+                    {**column, OTHER_VALUE: located(column.get(OTHER_VALUE),
+                                                    _coordinates(doc, others.get(column.get(OTHER_HEADER)),
+                                                                 column.get(OTHER_VALUE)))}
+                    for column in record[OTHER_COLUMNS]]
             records.append(record)
         out[section] = records
     groups = note_groups(doc, (internal.get('extraction_metadata') or {}).get('handwriting') or {}) \

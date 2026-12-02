@@ -24,6 +24,17 @@ can show where on the page each value came from (`prescription_ocr/coordinates.p
   work on plain values. The feedback webhook accepts records in either shape.
 - **Downstream readers (Healthya intake) must read `field.value`.**
 
+**In-possession and not-in-possession tables are read whatever column headings they print:**
+- every record has a new key `other_columns`: one `{"column_header": "<printed heading>",
+  "value": {"value": ..., "coordinates": [...]}}` per column the schema has no field for
+  (e.g. "Route", "Directions"); `[]` when every column is known. Known fields are unchanged.
+- a short table ("Drug name | Script Notes") that does not score as a known table is read
+  as in possession / not in possession when the heading printed right above it says so
+  ("IN Possession Prescriptions", "NOT in Possession ..."); it was dropped before.
+- allergy records are unchanged. The feedback comparison ignores `other_columns`.
+
+Coordinates of pages scanned sideways or upside down are given on the upright page.
+
 Front-sheet detection: a page Tesseract cannot read but that is not blank is read again by
 Textract (`SIGCARE_FRONTSHEET_TEXTRACT_FALLBACK`), so a scanned charging sheet is removed.
 Templates are kept per form layout per site. `SIGCARE_FEEDBACK_S3_URI` keeps the feedback
