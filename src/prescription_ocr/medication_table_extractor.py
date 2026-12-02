@@ -47,7 +47,9 @@ OPEN_TABLES = ('in_possession_medicines', 'not_in_possession_medicines')
 
 
 def other_column_names(grid, header_row, mapping, kind):
-    """{column index: printed heading} of the columns the schema did not map."""
+    """{column index: printed heading} of the columns the schema did not map. A column
+    with no heading is left out: it is usually text Textract split off a neighbouring
+    cell ("1 capsule, 1 time" | "s per 1"), not a column of its own."""
     if kind not in OPEN_TABLES:
         return {}
     rows = sorted({r for r, _ in grid})
@@ -60,7 +62,9 @@ def other_column_names(grid, header_row, mapping, kind):
             continue
         text = ' '.join((cell.text if cell else '').split()) or ' '.join(
             (upper[ix].text if ix < len(upper) and upper[ix] else '').split())
-        name = text or f'Column {ix + 1}'
+        if not norm(text):
+            continue
+        name = text
         while name in names.values():
             name += ' (2)'
         names[ix] = name
@@ -350,13 +354,16 @@ def extract_tables(doc, cfg):
         title = ' '.join(doc.text_of(doc.index[i]) for i in doc.related(table, 'TABLE_TITLE') if i in doc.index)
         context = ' '.join(l.get('Text', '') for l in doc.adjacent_lines(table))
         score, kind, mapping, header_row = header_for(grid, title, context)
-        if score < cfg.min_table_header_score:
-            # A short table ("Drug name | Script Notes") under a printed "IN Possession" /
-            # "NOT in Possession" heading is that table, whatever its other headings.
-            named = heading_kind(doc, table)
-            row_no, named_mapping = heading_mapping(grid, named) if named else (None, {})
+        # A printed "IN Possession ..." / "NOT in Possession ..." heading right above a
+        # medicine table says which it is, whatever its columns: some forms print an
+        # administration column and an end date on the in-possession table too.
+        named = heading_kind(doc, table)
+        weak = score < cfg.min_table_header_score
+        if named and (weak or (named != kind and kind in OPEN_TABLES)):
+            row_no, named_mapping = heading_mapping(grid, named)
             if row_no is not None:
-                kind, mapping, header_row, score = named, named_mapping, row_no, cfg.min_table_header_score
+                kind, mapping, header_row = named, named_mapping, row_no
+                score = max(score, cfg.min_table_header_score)
         other_names = {}
         if score < cfg.min_table_header_score:
             # Headerless continuation is allowed only when the prior classified table is

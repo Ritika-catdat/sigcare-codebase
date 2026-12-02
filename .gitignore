@@ -60,3 +60,6 @@ Thumbs.db
 *.egg-info/
 build/
 dist/
+# Raw Textract output fetched for debugging: contains patient data
+*_textract.json
+debug/

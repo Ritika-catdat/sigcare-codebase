@@ -67,3 +67,40 @@ def test_short_table_without_a_possession_heading_is_unchanged():
     plain, _ = deliver(page(('Variable Dose Medication', ['Drug name', 'Script Notes'],
                              [['Colecalciferol 800unit capsules', '1 capsule']], .25)))
     assert plain['in_possession'] == [] and plain['not_in_possession'] == []
+
+
+MOORLAND_HEADERS = ['Drug name', 'Script Notes', '', 'Administration dose', 'Start date', 'End date', 'Quantity']
+MOORLAND_ROW = ['Colecalciferol caps', '1 capsule daily', 's per 1', '1 cap 08:00', '16 Oct 2026', '13 Nov 2026',
+                '28 capsule']
+
+
+def moorland(heading):
+    f = Form()
+    f.title('HMP Example Healthcare', .30, .03)
+    f.line('Patient Name: Mr John Smith', .08, .10)
+    f.line('Date of Birth: 19 Dec 1990', .08, .13)
+    f.line('Prisoner Number: A1234BC', .08, .16)
+    f.line(heading, .05, .21)
+    f.table(MOORLAND_HEADERS, [MOORLAND_ROW], .05, .24,
+            widths=[.17, .13, .07, .17, .11, .11, .10])
+    return f.response()
+
+
+def test_in_possession_heading_wins_over_not_in_possession_columns():
+    # A form whose in-possession table also prints an administration column and an end
+    # date: the columns alone score it as not in possession; its heading says otherwise.
+    plain, _ = deliver(moorland('IN Possession Prescriptions'))
+    assert plain['not_in_possession'] == []
+    [record] = plain['in_possession']
+    assert record['drug_name'] == 'Colecalciferol caps'
+    assert record['script_notes'] == '1 capsule daily' and record['start_date'] == '16 Oct 2026'
+    assert record['other_columns'] == [
+        {'column_header': 'Administration dose', 'value': '1 cap 08:00'},
+        {'column_header': 'End date', 'value': '13 Nov 2026'}]          # no heading-less "s per 1" column
+
+
+def test_same_table_under_another_heading_stays_not_in_possession():
+    plain, _ = deliver(moorland('Variable Dose Medication'))
+    assert plain['in_possession'] == []
+    [record] = plain['not_in_possession']
+    assert record['administration_dose_time_description'] == '1 cap 08:00'

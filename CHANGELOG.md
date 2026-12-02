@@ -31,6 +31,11 @@ can show where on the page each value came from (`prescription_ocr/coordinates.p
 - a short table ("Drug name | Script Notes") that does not score as a known table is read
   as in possession / not in possession when the heading printed right above it says so
   ("IN Possession Prescriptions", "NOT in Possession ..."); it was dropped before.
+- a printed "IN Possession ..." / "NOT in Possession ..." heading right above a medicine
+  table decides which of the two it is, also when its columns point the other way (a
+  form whose in-possession table prints an administration column and an end date).
+- a column with no printed heading is not delivered (it is text Textract split off a
+  neighbouring cell).
 - allergy records are unchanged. The feedback comparison ignores `other_columns`.
 
 Coordinates of pages scanned sideways or upside down are given on the upright page.
