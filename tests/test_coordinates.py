@@ -198,3 +198,40 @@ def test_overall_confidence_points_at_the_poorly_read_lines():
     ctx = {'doc': Document(f.response()), 'internal': {'patient': {}}, 'out': {}}
     low = reason_coordinates('Overall OCR confidence below 0.9: 0.8500', ctx)
     assert len(low) == 1 and abs(box(low)[1] - .60) < .01
+
+
+def _scanned_sideways(response):
+    """The same page scanned turned 90 degrees: text runs down the image."""
+    response = copy.deepcopy(response)
+    for block in response['Blocks']:
+        geometry = block.get('Geometry')
+        if not geometry:
+            continue
+        points = [{'X': 1 - p['Y'], 'Y': p['X']} for p in geometry.get('Polygon') or []]
+        if points:
+            geometry['Polygon'] = points
+            xs, ys = [p['X'] for p in points], [p['Y'] for p in points]
+            geometry['BoundingBox'] = {'Left': min(xs), 'Top': min(ys),
+                                       'Width': max(xs) - min(xs), 'Height': max(ys) - min(ys)}
+        else:
+            b = geometry['BoundingBox']
+            geometry['BoundingBox'] = {'Left': 1 - b['Top'] - b['Height'], 'Top': b['Left'],
+                                       'Width': b['Height'], 'Height': b['Width']}
+    return response
+
+
+def test_page_scanned_sideways_has_coordinates_on_the_upright_page():
+    # A page stored sideways is shown the right way up: the boxes must land on the
+    # value as read, not where it sits in the sideways image.
+    upright_plain, upright = delivered(prescription())
+    plain, out = delivered(_scanned_sideways(prescription()))
+    assert plain['patient_name'] == upright_plain['patient_name']
+    for name in ('patient_name', 'date_of_birth', 'prisoner_number'):
+        for a, b in zip(box(out[name]['coordinates']), box(upright[name]['coordinates'])):
+            assert abs(a - b) < 1e-3, name
+    drug, upright_drug = out['in_possession'][0]['drug_name'], upright['in_possession'][0]['drug_name']
+    for a, b in zip(box(drug['coordinates']), box(upright_drug['coordinates'])):
+        assert abs(a - b) < 1e-3
+    # Corners still run top-left, top-right, bottom-right, bottom-left on the upright page.
+    tl, tr, br, bl = out['patient_name']['coordinates'][0]['points']
+    assert tl['x'] < tr['x'] and tl['y'] < bl['y'] and abs(tr['y'] - tl['y']) < 1e-3

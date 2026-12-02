@@ -99,10 +99,9 @@ def _items(doc, prov) -> list[dict]:
         blocks = words or [doc.index[b['block_id']] for b in p.get('bounding_boxes') or []
                            if b.get('block_id') in doc.index]
         for block in blocks:
-            geometry = block.get('Geometry') or {}
-            if geometry.get('BoundingBox'):
-                items.append({'page': block.get('Page') or p.get('page') or 1, 'box': geometry['BoundingBox'],
-                              'polygon': geometry.get('Polygon') or [], 'text': block.get('Text', '')})
+            item = _word_item(doc, block, p.get('page'))
+            if item:
+                items.append(item)
     return items
 
 
@@ -187,7 +186,7 @@ def with_coordinates(output: dict, internal: dict | None = None, doc=None) -> di
     for index, note in enumerate(out.get('hand_written_notes') or []):
         note = dict(note)
         if NOTE_FIELD in note:
-            words = [_word_item(w) for w in groups[index][1]] if index < len(groups) else []
+            words = [_word_item(doc, w) for w in groups[index][1]] if index < len(groups) else []
             note[NOTE_FIELD] = located(note[NOTE_FIELD], regions([w for w in words if w]))
         notes.append(note)
     out['hand_written_notes'] = notes
@@ -198,12 +197,35 @@ def with_coordinates(output: dict, internal: dict | None = None, doc=None) -> di
     return out
 
 
-def _word_item(word: dict) -> dict | None:
+def _upright(rotation: int, x: float, y: float) -> tuple[float, float]:
+    """A point of the scanned image on the page turned the right way up (as
+    Document.reading_box turns boxes)."""
+    if rotation == 90:
+        return y, 1 - x
+    if rotation == 180:
+        return 1 - x, 1 - y
+    if rotation == 270:
+        return 1 - y, x
+    return x, y
+
+
+def _word_item(doc, word: dict, page: int | None = None) -> dict | None:
+    """A word's page, box, polygon and text, on the upright page.
+
+    Textract gives positions on the image as scanned. A page scanned sideways or upside
+    down is shown the right way up, so its positions are turned to match the page as
+    it is read; otherwise the box would land on another part of the page."""
     geometry = word.get('Geometry') or {}
     if not geometry.get('BoundingBox'):
         return None
-    return {'page': word.get('Page') or 1, 'box': geometry['BoundingBox'],
-            'polygon': geometry.get('Polygon') or [], 'text': word.get('Text', '')}
+    page = word.get('Page') or page or 1
+    rotation = doc.page_rotation(page) if doc is not None and hasattr(doc, 'page_rotation') else 0
+    polygon = []
+    for point in geometry.get('Polygon') or []:
+        x, y = _upright(rotation, point.get('X', 0), point.get('Y', 0))
+        polygon.append({'X': x, 'Y': y})
+    box = doc.reading_box(word) if rotation else geometry['BoundingBox']
+    return {'page': page, 'box': box, 'polygon': polygon, 'text': word.get('Text', '')}
 
 
 # --------------------------------------------------------------------------- review reasons
@@ -232,7 +254,7 @@ def _row_coordinates(doc, row: dict) -> list[dict]:
 
 def _block_coordinates(doc, block_id: str) -> list[dict]:
     block = doc.index.get(block_id.strip()) if doc is not None else None
-    item = _word_item(block) if block else None
+    item = _word_item(doc, block) if block else None
     return regions([item]) if item else []
 
 
@@ -281,7 +303,7 @@ def reason_coordinates(reason: str, context: dict) -> list[dict]:
     if reason.startswith('Overall OCR confidence below'):
         boxes = []
         for line in doc.lines():
-            low = [_word_item(w) for w in doc.child_words(line)
+            low = [_word_item(doc, w) for w in doc.child_words(line)
                    if isinstance(w.get('Confidence'), (int, float)) and w['Confidence'] < LOW_CONFIDENCE]
             boxes += regions([w for w in low if w])
         return boxes
