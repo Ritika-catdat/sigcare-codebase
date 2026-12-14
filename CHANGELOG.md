@@ -38,6 +38,21 @@ can show where on the page each value came from (`prescription_ocr/coordinates.p
   neighbouring cell).
 - allergy records are unchanged. The feedback comparison ignores `other_columns`.
 
+**Dose, duration and quantity as amount and unit of measure.** Every in-possession and
+not-in-possession record gains six fields, each placed right after the field it comes from:
+`Dose_Amount`, `Dose_UoM` (after `dose`), `Duration_Amount`, `Duration_UoM` (after
+`days_duration`), `Quantity_Amount`, `Quantity_UoM` (after `quantity`).
+- "28 tablet" -> "28" / "tablet"; "1 pack of 250 mls" -> "1" / "pack of 250 mls";
+  "2 tablets at 08:00" -> "2" / "tablets"; "1-2 tablets" -> "1-2"; "One capsule" -> "1".
+- A duration printed as a bare number ("28") gets the unit "days" (the column is days).
+- A not-in-possession dose left empty is read from its administration dose / time description.
+- A value that does not start with an amount ("As directed") gives "" / ""; the original
+  field is unchanged. With a handwritten change beside a printed value, the printed part
+  is used (the record is flagged for the handwriting).
+- Delivered as value + coordinates like the field they come from, each boxed on its own words.
+- Recomputed when a learned rule corrects the dose, duration or quantity. Allergy records
+  are unchanged; the feedback comparison ignores the six fields.
+
 Coordinates of pages scanned sideways or upside down are given on the upright page.
 
 Front-sheet detection: a page Tesseract cannot read but that is not blank is read again by

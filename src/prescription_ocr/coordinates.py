@@ -32,7 +32,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .output_contract import ALLERGY_FIELDS, IN_FIELDS, NOT_FIELDS, OTHER_COLUMNS, OTHER_HEADER, OTHER_VALUE, note_groups
+from .output_contract import (ALLERGY_FIELDS, IN_FIELDS, MEASURES, NOT_FIELDS, OTHER_COLUMNS, OTHER_HEADER,
+                              OTHER_VALUE, measure_source, note_groups)
 from .schemas import norm
 
 # Top-level values that are read from the page, and the extraction field they come from.
@@ -174,10 +175,17 @@ def with_coordinates(output: dict, internal: dict | None = None, doc=None) -> di
         records = []
         for index, record in enumerate(out.get(section) or []):
             provenance = (rows[index].get('_provenance') or {}) if index < len(rows) else {}
+            plain = record
             record = dict(record)
             for name in fields:
                 if name in record:
                     record[name] = located(record[name], _coordinates(doc, provenance.get(name), record[name]))
+            # Amount and unit: the words they were read from, inside their source field.
+            for source, *keys in MEASURES:
+                prov = provenance.get(measure_source(plain, source))
+                for key in keys:
+                    if key in record:
+                        record[key] = located(record[key], _coordinates(doc, prov, record[key]))
             if OTHER_COLUMNS in record:
                 others = (rows[index].get('_other_provenance') or {}) if index < len(rows) else {}
                 record[OTHER_COLUMNS] = [

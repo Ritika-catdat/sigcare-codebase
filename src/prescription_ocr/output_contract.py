@@ -9,10 +9,85 @@ ALLERGY_FIELDS = ('start_date','end_date','allergy_or_sensitivity')
 # In-possession and not-in-possession records: [{"column_header": ..., "value": ...}] for
 # each column the schema has no field for.
 OTHER_COLUMNS, OTHER_HEADER, OTHER_VALUE = 'other_columns', 'column_header', 'value'
+# Amount and unit of measure split out of a medicine row's dose, duration and quantity,
+# delivered right after the field they come from: (source field, amount key, unit key).
+MEASURES = (('dose', 'Dose_Amount', 'Dose_UoM'),
+            ('days_duration', 'Duration_Amount', 'Duration_UoM'),
+            ('quantity', 'Quantity_Amount', 'Quantity_UoM'))
 
 
 def _str(value):
     return '' if value is None else str(value)
+
+
+_HANDWRITTEN_PART = re.compile(r'\s*\[handwritten:[^\]]*\]', re.IGNORECASE)
+_NUMBER_WORDS = {'half': '0.5', 'one': '1', 'two': '2', 'three': '3', 'four': '4', 'five': '5', 'six': '6',
+                 'seven': '7', 'eight': '8', 'nine': '9', 'ten': '10', 'eleven': '11', 'twelve': '12'}
+_FRACTIONS = {'½': '0.5', '¼': '0.25', '¾': '0.75'}
+_NUMBER = r'(?:\d+(?:[.,]\d+)?|\d+/\d+|[½¼¾])'
+_AMOUNT = re.compile(rf'^({_NUMBER}(?:\s*(?:-|–|to|or)\s*{_NUMBER})?)\s*(.*)$', re.IGNORECASE)
+# Where the unit ends: directions or times that follow it ("2 tablets at 08:00", "5ml twice daily").
+_UNIT_END = re.compile(r'\s*(?:[,;]|\((?!s\))|\s-\s|\b(?:at|every|per|daily|once|twice|times|each|in the|morning|'
+                       r'night|nocte|mane|od|bd|tds|qds|prn|when|as required|for)\b|\d{1,2}[:.]\d{2}).*$',
+                       re.IGNORECASE)
+
+
+def split_measure(text, default_unit=''):
+    """(amount, unit) at the start of a value: "28 tablet" -> ("28", "tablet"), "1 pack of 250 mls"
+    -> ("1", "pack of 250 mls"), "2 tablets at 08:00" -> ("2", "tablets"), "1-2 tablets" -> ("1-2",
+    "tablets"), "One capsule" -> ("1", "capsule"). The printed part is used when a handwritten change
+    sits beside it (the record is flagged for that). ("", "") when the value does not start with an
+    amount ("As directed"); default_unit when it is only a number (a "Days duration" of "28")."""
+    text = ' '.join(_HANDWRITTEN_PART.sub('', _str(text)).split())
+    words = text.split(' ', 1)
+    if words[0].casefold() in _NUMBER_WORDS:
+        text = _NUMBER_WORDS[words[0].casefold()] + (' ' + words[1] if len(words) > 1 else '')
+    match = _AMOUNT.match(text)
+    if not text or not match:
+        return '', ''
+    amount = match.group(1).replace(' ', '')
+    for symbol, value in _FRACTIONS.items():
+        amount = amount.replace(symbol, value)
+    unit = _UNIT_END.sub('', match.group(2)).strip(' .,:;-')
+    return amount, unit or default_unit
+
+
+def measure_source(record, source):
+    """The field an amount and unit are read from: the field itself, or for a not-in-possession
+    dose left empty, the administration dose / time description ("1 capsule - admin times: 08:00")."""
+    if source == 'dose' and not _str(record.get('dose')).strip() \
+            and _str(record.get('administration_dose_time_description')).strip():
+        return 'administration_dose_time_description'
+    return source
+
+
+def add_measures(record):
+    """The medicine record with Dose_/Duration_/Quantity_ Amount and UoM placed right after their
+    source fields, (re)computed from the current values. Records without those fields are unchanged."""
+    if not isinstance(record, dict) or not any(source in record for source, _, _ in MEASURES):
+        return record
+    values = {}
+    for source, amount_key, unit_key in MEASURES:
+        if source in record:
+            amount, unit = split_measure(record.get(measure_source(record, source)),
+                                         'days' if source == 'days_duration' else '')
+            values[source] = {amount_key: amount, unit_key: unit}
+    derived = {key for pair in values.values() for key in pair}
+    out = {}
+    for key, value in record.items():
+        if key in derived:
+            continue
+        out[key] = value
+        out.update(values.get(key, {}))
+    return out
+
+
+def refresh_measures(output):
+    """Recompute the amounts and units after something changed the plain values (learned rules)."""
+    for section in ('in_possession', 'not_in_possession'):
+        if isinstance(output.get(section), list):
+            output[section] = [add_measures(r) for r in output[section]]
+    return output
 
 
 SALUTATIONS = {'mr', 'mrs', 'ms', 'miss', 'mx', 'master', 'dr', 'prof', 'professor',
@@ -217,6 +292,7 @@ def _record(row, fields):
         # the form is lost. They do not count towards the record's confidence.
         out[OTHER_COLUMNS] = [{OTHER_HEADER: name, OTHER_VALUE: _str(value)}
                               for name, value in (row.get('_other') or {}).items()]
+        out = add_measures(out)
     return out
 
 

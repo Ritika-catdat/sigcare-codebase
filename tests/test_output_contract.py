@@ -1,7 +1,16 @@
 from prescription_ocr.document_parser import Document
-from prescription_ocr.output_contract import build_output, IN_FIELDS, NOT_FIELDS, ALLERGY_FIELDS
+from prescription_ocr.output_contract import build_output, IN_FIELDS, NOT_FIELDS, ALLERGY_FIELDS, MEASURES
 from prescription_ocr.prescription_extractor import extract
 from prescription_ocr.config import Config
+
+
+def with_measure_keys(fields):
+    """The record's field order: each amount and unit right after the field it comes from."""
+    out = []
+    for name in fields:
+        out.append(name)
+        out.extend(key for source, *pair in MEASURES if source == name for key in pair)
+    return out
 
 
 def test_exact_output_schema_and_confidences():
@@ -21,7 +30,7 @@ def test_exact_output_schema_and_confidences():
     assert result['patient_name'] == 'Alice'
     assert result['in_possession_record_count'] == 1
     assert result['in_possession'][0]['record_ocr_confidence'] == 99
-    fields = list(IN_FIELDS)
+    fields = with_measure_keys(IN_FIELDS)
     fields.insert(fields.index('script_notes') + 1, 'script_notes_ocr_confidence')
     assert list(result['in_possession'][0]) == fields + ['record_ocr_confidence', 'other_columns']
     assert result['overall_ocr_confidence'] == 99
@@ -37,7 +46,7 @@ def test_record_shapes_and_handwriting_notes():
     record = _record(row, NOT_FIELDS)
     assert record['record_ocr_confidence'] == 89
     assert record['prescriber'] == ''
-    assert list(record) == list(NOT_FIELDS)+['record_ocr_confidence', 'other_columns'] and record['other_columns'] == []
+    assert list(record) == with_measure_keys(NOT_FIELDS)+['record_ocr_confidence', 'other_columns'] and record['other_columns'] == []
     assert list(_record({}, ALLERGY_FIELDS)) == list(ALLERGY_FIELDS)+['record_ocr_confidence']
     blocks = [
         {'BlockType':'WORD','Id':'w1','Page':1,'Text':'Please','Confidence':84,'TextType':'HANDWRITING'},

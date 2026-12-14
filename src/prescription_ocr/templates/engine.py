@@ -459,8 +459,11 @@ class TemplateEngine:
             return output, []
         try:
             from .learning import apply_model
+            from ..output_contract import refresh_measures
             template_id = (match.template or {}).get('template_id') if match else None
-            return apply_model(output, template_id, self.learned_model())
+            out, changes = apply_model(output, template_id, self.learned_model())
+            # A corrected dose, duration or quantity changes its amount and unit too.
+            return (refresh_measures(out) if changes else out), changes
         except Exception:
             LOG.exception('Could not apply learned rules; output left as extracted')
             return output, []
