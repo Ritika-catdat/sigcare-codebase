@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import statistics
 from difflib import SequenceMatcher
 
 from ..schemas import PATIENT, TABLES, match_score, norm
@@ -220,6 +221,11 @@ def _centre(box):
 
 # Weights of the three parts of the similarity score.
 FORM_WEIGHT, TABLE_WEIGHT, POSITION_WEIGHT = .55, .30, .15
+# A shared label scores 0 for position once it sits this far (share of the page) from where
+# the rest of the form says it should be.
+POSITION_TOLERANCE = .15
+# How much one scan may be zoomed against another and still be the same form.
+MIN_SCALE, MAX_SCALE = .8, 1.25
 
 
 def _parts(inventory: list[dict]) -> tuple[dict[str, dict], dict[str, set[str]]]:
@@ -248,7 +254,7 @@ def similarity(a: list[dict], b: list[dict]) -> float:
     possession, not in possession, allergies), so the page is compared in parts:
       * form labels: the patient block, signatures, boxes (55%);
       * column headings, table by table, for the tables both pages have (30%);
-      * how close the shared form labels sit (15%).
+      * where the shared form labels sit relative to each other (15%): see _position.
     A table only one page has does not count against the match. Labels compare without
     spaces, so OCR's "Startdate" is "Start date". A part neither page has is left out.
     """
@@ -261,17 +267,50 @@ def similarity(a: list[dict], b: list[dict]) -> float:
     table = sum(_jaccard(tables_a[k], tables_b[k]) for k in shared) / len(shared) if shared else None
     if not form and not table:
         return 0.0
-    common = set(form_a) & set(form_b)
-    position = None
-    if common:
-        position = 0.0
-        for key in common:
-            (ax, ay), (bx, by) = _centre(form_a[key]['box']), _centre(form_b[key]['box'])
-            position += max(0.0, 1 - math.hypot(ax - bx, ay - by) / .15)
-        position /= len(common)
+    position = _position(form_a, form_b, set(form_a) & set(form_b))
     parts = [(w, v) for w, v in ((FORM_WEIGHT, form), (TABLE_WEIGHT, table), (POSITION_WEIGHT, position))
              if v is not None]
     return round(sum(w * v for w, v in parts) / sum(w for w, _ in parts), 4)
+
+
+def _fit_axis(src: list[float], dst: list[float]) -> tuple[float, float]:
+    """dst ~ scale * src + shift along one axis. The scale is a least-squares fit about the
+    means, kept within MIN_SCALE-MAX_SCALE (a scan zoomed a little, not a different form); the
+    shift is the median, so a few labels that moved do not drag the rest out of line."""
+    ms, md = sum(src) / len(src), sum(dst) / len(dst)
+    spread = sum((s - ms) ** 2 for s in src)
+    scale = 1.0
+    if spread >= 1e-4:                  # labels in one column or row say nothing about zoom
+        scale = sum((s - ms) * (d - md) for s, d in zip(src, dst)) / spread
+        scale = min(MAX_SCALE, max(MIN_SCALE, scale))
+    return scale, statistics.median(d - scale * s for s, d in zip(src, dst))
+
+
+def _position(form_a: dict[str, dict], form_b: dict[str, dict], common: set[str]) -> float | None:
+    """0..1: how alike the arrangement of the shared form labels is, wherever it sits on the page.
+
+    Positions are relative, not absolute: the labels of one page are first lined up with the
+    other's (the shift and zoom that fit them best), and only then is each label's distance to
+    its counterpart measured. A scan that is offset, cropped or zoomed differently therefore
+    scores as the same form; labels that are arranged differently still do not line up.
+    Labels are lined up page by page (a footer may fall on page 2 of a longer prescription);
+    a page with a single shared label has nothing to compare it with and is left out.
+    None when no page has two shared labels."""
+    groups: dict[tuple, list[str]] = {}
+    for key in sorted(common):
+        groups.setdefault((form_a[key].get('page', 1), form_b[key].get('page', 1)), []).append(key)
+    scores = []
+    for keys in groups.values():
+        if len(keys) < 2:
+            continue
+        ca = [_centre(form_a[k]['box']) for k in keys]
+        cb = [_centre(form_b[k]['box']) for k in keys]
+        sx, tx = _fit_axis([x for x, _ in ca], [x for x, _ in cb])
+        sy, ty = _fit_axis([y for _, y in ca], [y for _, y in cb])
+        for (ax, ay), (bx, by) in zip(ca, cb):
+            off = math.hypot(sx * ax + tx - bx, sy * ay + ty - by)
+            scores.append(max(0.0, 1 - off / POSITION_TOLERANCE))
+    return sum(scores) / len(scores) if scores else None
 
 
 def compact(inventory: list[dict]) -> list[dict]:

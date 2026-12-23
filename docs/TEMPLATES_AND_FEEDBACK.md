@@ -41,10 +41,14 @@ extraction rules + template's learned labels ─► empty patient fields read at
   The site name is stored with the template (`site`); a site line that could name a
   person is kept only as a hash.
 * **Similarity** — the form's own labels (55%), the column headings of the tables
-  both pages have, compared table by table (30%), and how close the shared form labels
-  sit (15%). A table only one page carries (in possession, not in possession,
-  allergies) does not count against the match, and labels compare without spaces
-  (OCR's "Startdate" is "Start date").
+  both pages have, compared table by table (30%), and where the shared form labels
+  sit relative to each other (15%). Positions are relative: the shared labels of the
+  page are first lined up with the template's (the best shift, and a zoom of 0.8–1.25),
+  page by page, and then each label's remaining distance is measured. A scan that is
+  offset, cropped or zoomed differently scores as the same form; labels arranged
+  differently still lose the position score. A table only one page carries (in
+  possession, not in possession, allergies) does not count against the match, and
+  labels compare without spaces (OCR's "Startdate" is "Start date").
 * **Using a template** — its labels are *added* to the aliases in `schemas.py` for that
   extraction only (context-local, safe with parallel Textract threads), e.g. the form's
   "Inmate Ref" becomes an alias of `prisoner_number`. Patient fields still empty
@@ -73,7 +77,12 @@ reviewed stays in review). Throughout the window:
   worker checks for new window feedback on every poll (`SIGCARE_S3_POLL_SECONDS`), so
   retraining does not wait for the window to end or for the month end;
 * **the review message stays on every output** of the template, saying how many
-  feedbacks have come in and how many had corrections.
+  feedbacks have come in, how many had corrections and where retraining on them
+  stands: in progress, being retried, completed (with the time and the new version, or
+  that the corrections confirmed the template) or failed. Once the feedback target is
+  met, the message says the review is complete and the template becomes active as soon
+  as the last retraining finishes. The worker retrains before it picks up new files, so
+  the next prescription of the form is normally read with the active template.
 
 ```
 feedback 1 (correction) ─► retrain on {1}          ─► v2 (provisional, still in review)

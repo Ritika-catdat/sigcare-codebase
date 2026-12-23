@@ -102,16 +102,46 @@ def decide_effect(status: str | None, template_change: bool, in_window: bool = F
     return EFFECT_RECORDED, None          # suspect (relearning queued) or a review window that ended
 
 
-def review_reason(template: dict, cfg, window: dict | None = None) -> str | None:
+def _retraining_note(window: dict) -> str:
+    """Where retraining on the window's corrections stands, for the review alert."""
+    if window.get('retrain_failed'):
+        return 'retraining on the corrections failed; the template stays under review until it is fixed'
+    if retrain_pending(window):
+        if int(window.get('retrain_attempts') or 0):
+            return 'retraining on the corrections is being retried'
+        return 'retraining on the corrections is in progress'
+    if not window.get('last_retrain_at'):
+        return 'retraining on the corrections is in progress'
+    when = parse_iso(window['last_retrain_at']).strftime('%d %b %Y %H:%M UTC')
+    result = (window.get('last_retrain') or {}).get('status')
+    if result == 'retrained' and window.get('current_version'):
+        return f"retraining completed {when}, template updated to version {window['current_version']}"
+    if result == 'unchanged':
+        return f'retraining completed {when}, the corrections confirmed the template'
+    return f'retraining completed {when}'
+
+
+def review_reason(template: dict, cfg, window: dict | None = None, now: datetime | None = None) -> str | None:
     status = template.get('status')
     if status in (PROVISIONAL, SUPERSEDED) and window and window.get('state') == 'open':
         count, corrections = int(window.get('feedback') or 0), int(window.get('corrections') or 0)
         first = 'New template' if int(window.get('window_no') or 1) == 1 else 'Corrected template'
+        ended = window_closed_by(window, now or now_utc(), cfg)
+        if ended:
+            # The feedback target is met; only the retraining on it holds the template back.
+            done = (f'{count} of {cfg.fast_track_reviews} feedbacks' if ended == 'fast_track'
+                    else f'{cfg.review_window_days} days, {count} feedback(s)')
+            reason = f'{first}: review complete ({done}, {corrections} with corrections); '
+            if retrain_pending(window) or window.get('retrain_failed'):
+                note = _retraining_note(window)
+                return reason + (note if window.get('retrain_failed')
+                                 else f'{note}, the template becomes active when it completes')
+            return reason + f'{_retraining_note(window)}; the template becomes active at the next check'
         reason = (f'{first}: outputs are reviewed for {cfg.review_window_days} days or '
                   f'{cfg.fast_track_reviews} feedbacks, whichever comes first (at least {cfg.min_reviewed} '
                   f'needed); {count} feedback(s) so far')
         if corrections:
-            reason += f', {corrections} with corrections (retrained on all of them)'
+            reason += f', {corrections} with corrections; {_retraining_note(window)}'
         return reason
     if status == PROVISIONAL:
         return (f'New template: outputs are reviewed for {cfg.review_window_days} days or '

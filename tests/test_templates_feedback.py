@@ -517,6 +517,60 @@ def test_window_ends_at_twenty_feedbacks_then_promotes_after_the_last_retrain():
     assert eng.store.scan('EVIDENCE#') == []
 
 
+def template_reason(out):
+    return next(r for r in out['review_reason'] if 'template' in r)
+
+
+def test_alert_says_when_review_is_complete_and_when_retraining_has_finished():
+    """Feedback target 5: five corrected feedbacks, then a new prescription of the same form."""
+    eng = engine(cfg=replace(CFG, fast_track_reviews=5))
+    response = prescription(**UNKNOWN)
+    _, meta = run(eng, response)
+    tid = meta['template_id']
+    for i in range(2, 6):
+        run(eng, prescription(name=f'Mr Person {i}', **UNKNOWN), f'job-{i:03d}')
+    relearner = Relearner(eng, lambda loc: response)
+
+    correct(eng, 'fb-1', 'job-001')
+    out, _ = run(eng, prescription(name='Mr Early', **UNKNOWN), 'job-010')
+    assert template_reason(out).endswith('1 feedback(s) so far, 1 with corrections; '
+                                         'retraining on the corrections is in progress')
+    relearner.retrain_windows()
+    out, _ = run(eng, prescription(name='Mr Later', **UNKNOWN), 'job-011')
+    assert ', 1 with corrections; retraining completed ' in template_reason(out)
+    assert template_reason(out).endswith('template updated to version 2')
+
+    for i in range(2, 6):
+        correct(eng, f'fb-{i}', f'job-{i:03d}')
+    # Review complete, but the retraining on the last corrections has not run yet.
+    out, meta = run(eng, prescription(name='Ms Waiting', **UNKNOWN), 'job-012')
+    assert meta['template_status'] == 'provisional' and out['flag_for_review']
+    assert template_reason(out) == ('New template: review complete (5 of 5 feedbacks, 5 with corrections); '
+                                    'retraining on the corrections is in progress, '
+                                    'the template becomes active when it completes')
+
+    [done] = relearner.retrain_windows()
+    assert done['promoted_by'] == 'fast_track'
+    out, meta = run(eng, prescription(name='Ms Active', **UNKNOWN), 'job-013')
+    assert meta['template_status'] == 'active' and meta['template_id'] == tid
+    assert not any('template' in r for r in out['review_reason'])
+
+
+def test_alert_says_when_retraining_failed():
+    eng = engine(cfg=replace(CFG, fast_track_reviews=1))
+    response = prescription(**UNKNOWN)
+    run(eng, response)
+    correct(eng, 'fb-1')
+    relearner = Relearner(eng, lambda loc: (_ for _ in ()).throw(RuntimeError('Textract unavailable')))
+    for _ in range(5):                                   # gives up after 5 attempts
+        relearner.retrain_windows()
+    out, meta = run(eng, prescription(name='Ms Stuck', **UNKNOWN), 'job-002')
+    assert meta['template_status'] == 'provisional'
+    assert template_reason(out) == ('New template: review complete (1 of 1 feedbacks, 1 with corrections); '
+                                    'retraining on the corrections failed; '
+                                    'the template stays under review until it is fixed')
+
+
 def test_window_ends_after_seven_days_and_keeps_flagging_until_then():
     eng = engine()
     response = prescription(**UNKNOWN)

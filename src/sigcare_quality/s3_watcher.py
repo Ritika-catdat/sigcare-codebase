@@ -451,6 +451,9 @@ class S3Watcher:
                  self.intake.config.host if self.intake and self.intake.config.enabled
                  else "disabled")
         while not self._stop.is_set():
+            # Retrain first: a template whose review just completed is active before the
+            # next file of that form is extracted.
+            self.template_retraining()
             try:
                 self.scan_once()
             except Exception:
@@ -460,7 +463,6 @@ class S3Watcher:
             else:
                 # Alarmed on when missing: no heartbeat means the worker is down or stuck.
                 emit_metric("Heartbeat")
-            self.template_retraining()
             self.template_housekeeping()
             self._stop.wait(self.config.interval_seconds)
         LOG.info("Watcher stopped.")

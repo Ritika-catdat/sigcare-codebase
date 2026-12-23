@@ -4,6 +4,10 @@ The label lists below are the printed labels of real SystmOne prescriptions (HMP
 HMP/YOI Forest Bank), as SigCare read them on 2026-11-30. The same form came out as four
 templates because pages carry different tables and OCR merges words ("Startdate").
 """
+import copy
+
+import pytest
+
 from prescription_ocr.schemas import norm
 from prescription_ocr.templates.fingerprint import label_key, layout_hash, same_site, similarity, site_key, site_name
 from template_fixtures import prescription
@@ -59,6 +63,54 @@ def test_a_different_kind_of_page_does_not_match():
     chart = inventory(['Patient name', 'Dose', 'Take', 'interval', 'Date'],
                       [('in_possession_medicines', IN_POSSESSION)])
     assert similarity(prescription_page, chart) < .60
+
+
+def moved(items, dx=0.0, dy=0.0, zoom=1.0, page=None):
+    """The same page scanned offset and/or zoomed (and, with page, printed on another page)."""
+    out = copy.deepcopy(items)
+    for item in out:
+        x, y, w, h = item['box']
+        item['box'] = [x * zoom + dx, y * zoom + dy, w * zoom, h * zoom]
+        if page:
+            item['page'] = page
+    return out
+
+
+def rearranged(items, order):
+    """The same labels, printed in another order down the page."""
+    out = copy.deepcopy(items)
+    form = [i for i in out if i['kind'] == 'form_key']
+    tops = [i['box'][1] for i in form]
+    for item, top in zip(form, order(tops)):
+        item['box'][1] = top
+    return out
+
+
+@pytest.mark.parametrize('dx,dy,zoom', [(0, .05, 1), (.03, .10, 1), (0, .20, 1), (.02, .04, .9), (0, 0, 1.15)])
+def test_an_offset_or_zoomed_scan_of_the_same_form_matches_fully(dx, dy, zoom):
+    page = inventory(PATIENT_BLOCK, [('in_possession_medicines', IN_POSSESSION)])
+    # Positions are compared relative to each other: before, a 10% offset scored 0.90 and 20% 0.85.
+    assert similarity(page, moved(page, dx, dy, zoom)) == 1.0
+
+
+def test_an_offset_scan_with_a_missing_label_stays_a_strong_match():
+    page = inventory(PATIENT_BLOCK, [('in_possession_medicines', IN_POSSESSION)])
+    other = moved(inventory(PATIENT_BLOCK[:-1], [('in_possession_medicines', IN_POSSESSION)]), dy=.12)
+    assert similarity(page, other) >= .85            # was 0.84 with absolute positions: under 0.85, so a Nova call
+
+
+@pytest.mark.parametrize('order', [lambda t: t[::-1], lambda t: t[6:] + t[:6]])
+def test_labels_arranged_differently_still_lose_the_position_score(order):
+    page = inventory(PATIENT_BLOCK, [('in_possession_medicines', IN_POSSESSION)])
+    other = rearranged(page, order)
+    assert similarity(page, other) < .95
+    assert similarity(page, other) < similarity(page, moved(page, dy=.2))
+
+
+def test_labels_are_lined_up_page_by_page():
+    page = inventory(PATIENT_BLOCK, [('in_possession_medicines', IN_POSSESSION)])
+    # The same form, its patient block printed on page 2 of a longer prescription.
+    assert similarity(page, moved(page, dy=.3, page=2)) == 1.0
 
 
 def test_site_keys():

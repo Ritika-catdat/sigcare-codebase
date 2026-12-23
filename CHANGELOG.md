@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+**Template matching uses relative label positions.** The position part of the match score
+(15%) no longer compares where labels sit on the page. It first lines up the shared form
+labels with the template's (the best shift, plus a zoom of 0.8–1.25, page by page), then
+measures each label's remaining distance (`templates/fingerprint.py`). A scan that is offset,
+cropped or zoomed now scores as the same form (a 10% offset scored 0.90 before and now
+scores 1.0). Fewer Nova calls and fewer duplicate templates result. Labels arranged
+differently still lose the position score.
+
+**The review alert says where retraining stands.**
+- While collecting feedback, the alert says whether retraining on the corrections is in
+  progress, being retried, completed (with the time and the new version) or failed.
+- Once the feedback target is met it says `review complete (5 of 5 feedbacks, …)` and that
+  the template becomes active when retraining completes. It no longer repeats the target
+  as if more feedback were needed.
+- The worker now retrains before it picks up new files. A template whose review has just
+  completed is active for the next prescription of that form.
+
 **Breaking change to the prescription JSON:** every value read from the page is now
 delivered as `{"value": ..., "coordinates": [...]}` instead of a plain value, so a reader
 can show where on the page each value came from (`prescription_ocr/coordinates.py`).
